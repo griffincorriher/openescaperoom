@@ -34,6 +34,10 @@ Bundled rooms are loaded from `rooms/<room-id>/room.yaml` at startup. Invalid
 rooms are skipped and reported in the server log. The room format and
 validation rules are documented in [docs/ROOM_AUTHORING.md](docs/ROOM_AUTHORING.md).
 
+**The Star Chart** is a short second sample room that shows the
+`word_search` type: one grid with a visible word list, one with hidden star
+names and a leftover-letters answer, and a meta puzzle (`star chart`).
+
 To test **The First Light**, create a team and start the game. Open the six
 available puzzles; the split clue is different for each teammate. The room
 also demonstrates matching instruments to observations and selecting all
@@ -43,11 +47,26 @@ hints, and order the moon phases. The final answer is
 appear in the game view.
 
 Use **Playtest solo** beside **Create game** to start a private, one-player
-session with answers shown on the puzzle map; playtests have no join code or
-leaderboard. During a live game, the host dashboard can pause or resume play,
-add time, skip a puzzle for one team, message teams, remove a player, or end
-early. Players see their team's activity feed and a paused overlay when
-appropriate. Dark mode and sound preferences are stored in the browser.
+session with answers shown under each puzzle in the puzzle list; playtests
+have no join code or leaderboard. Before the game starts, the host can
+**Cancel game** from the lobby, which sends everyone home and retires the join
+code. During a live game, the host dashboard can pause or resume play, add
+time, skip a puzzle for one team, message teams, remove a player, or end
+early. Players see a paused overlay when appropriate. Dark mode and sound
+preferences are stored in the browser.
+
+The game view has a slim top bar (room, solved count, timer, join code) and a
+compact puzzle list grouped into **To solve**, **Solved**, **Locked** and
+**Final puzzle**. Solved rows show the fragment they gave, the final puzzle
+shows how many fragments the team has, and open rows show the initials of
+teammates currently on that puzzle. The room's story sits under the list. On
+phones an open puzzle replaces the list, with a back button.
+
+**Team activity** opens from the top bar as a sheet, with a dot when a
+teammate has done something new. Newest first, it lists wrong guesses with
+what was tried ("Maya tried west on The Compass ✗"), hints with their text,
+word search finds and solves, so nobody repeats a failed guess. Opening a
+puzzle isn't listed; the initials on the puzzle list show who is where.
 
 ## Puzzle types
 
@@ -65,6 +84,7 @@ the browser receives the clues and controls but not the correct answers.
 | `ordering` | Rearrange a shuffled list into the intended sequence. | `items` in the correct order, `answer: "ordered"` |
 | `matching` | Pair every left-column item with its corresponding right-column item. The right side is shuffled; all pairs must be correct. | `left` and `right` lists of equal length (2–20 each); corresponding entries at the same index are the correct pair; `answer: "paired"` |
 | `image_hotspot` | Click the correct area of the puzzle image. | `image`, `regions` (one or more `{x, y, w, h}` rectangles as percentages); optional `tolerance` (0–10% hit margin) |
+| `word_search` | A team word search on a shared grid generated each game. Tap a word's letters in any order; the server confirms the find and circles it for every teammate. Optional hidden words and a leftover-letters answer. | `size` (5–15), `words` (2–30, letters A–Z); optional `show_words`, `directions` (`all` or `straight`), `leftover_answer` |
 | `meta` | Solve the final answer using fragments from previously solved puzzles. | `answer`; its `requires` must include every puzzle that has `gives` |
 
 Every puzzle also needs the common fields shown in the [room authoring
@@ -81,7 +101,7 @@ about tiny regions, large hit areas, and low-resolution images.
 ```sh
 python -m pip install -r requirements-dev.txt
 python -m pytest
-node --experimental-default-type=module --test tests/test_hotspot_js.mjs
+node --test tests/test_hotspot_js.mjs tests/test_puzzle_nav_js.mjs tests/test_word_search_js.mjs
 ```
 
 ## Run with the apps Docker Compose stack

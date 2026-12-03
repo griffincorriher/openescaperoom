@@ -161,6 +161,12 @@ class GameRegistry:
             game.ended_at = time.monotonic() if now is None else now
             game.last_activity = game.ended_at
 
+    def remove(self, game_id: str) -> None:
+        """Forget a game immediately (e.g. the host cancelled it in the lobby)."""
+        game = self.games_by_id.pop(game_id, None)
+        if game is not None and game.code:
+            self.game_id_by_code.pop(game.code, None)
+
     def cleanup_idle(self, *, now: float | None = None) -> int:
         current_time = time.monotonic() if now is None else now
         idle_seconds = self.config.games.idle_minutes * 60

@@ -83,6 +83,7 @@ puzzles:
 | `ordering` | Items to drag into order | `items` (listed in the correct order; engine shuffles them) |
 | `matching` | Pair each left item with its corresponding right item; right items are shuffled | `left`, `right` (equal-length lists of 2–20 unique strings; entries at matching indexes form the correct pairs), `answer: paired` |
 | `image_hotspot` | Click the right spot on an image; optional tolerance expands each region by the same percentage on every side | `image`, `regions` (list of `{x, y, w, h}` percentage rectangles), optional `tolerance` (number from 0 to 10; defaults to 0) |
+| `word_search` | A shared letter grid. Teammates tap a word's letters (any order); each find is circled for the whole team | `size` (5–15), `words` (2–30 words, letters A–Z only); optional `show_words` (default `true`), `directions` (`all` or `straight`), `leftover_answer` |
 | `meta` | The final puzzle, built from earlier `gives` | `answer`; must require every puzzle that has `gives` |
 
 Example matching pairs: `left: [astronomer, baker]` and
@@ -98,6 +99,30 @@ The validator rejects missing or unreadable images, invalid coordinates, and
 regions extending beyond the image. It warns when a region is too small to tap,
 the padded regions cover more than 25% of the image, or the image's shorter
 side is under 400 pixels.
+
+#### Word search
+
+```yaml
+- id: chart-room
+  title: The Chart Room
+  type: word_search
+  prompt: The astronomer hid their instruments in the star chart.
+  size: 12                 # grid is size × size; 5–15
+  words: [SEXTANT, COMPASS, ASTROLABE, LANTERN, QUADRANT]
+  show_words: true         # optional, default true; false = hidden theme words
+  directions: all          # optional: all (8 directions, default) or straight (right and down only)
+  leftover_answer: null    # optional; see below
+  hints: [...]
+  requires: []
+  gives: chart
+```
+
+- The engine makes a new grid each time a game starts; every team in that game gets the same grid. Words may cross where they share a letter.
+- **Words** use the letters A–Z only: no spaces, digits, accents or punctuation (`SEA HORSE` is rejected, not squashed). Each must be 2 to `size` letters and unique. No word may contain another word, forwards or reversed (`SEA` inside `SEAHORSE`), because that would make finds ambiguous.
+- **Size:** at most 15, so cells stay big enough to tap on a phone. Without `leftover_answer`, all the words together may use at most 60% of the cells (a 12×12 grid holds 86 letters).
+- **Hidden words** (`show_words: false`): players see only "3 of 7 found" and must press **Check word**. Say in the prompt what kind of words to look for.
+- **Leftover letters** (`leftover_answer`): the classic twist. After the words are placed, the unused cells must number exactly as many as the answer's letters, and they are filled with the answer in reading order (left to right, top to bottom). There are no random filler letters. When every word is found, the team types the answer. Spaces and punctuation in the answer are ignored. The words' letters plus the answer's letters must be at least `size × size`; crossings use up the difference. **Tip:** if the validator says the words can't be placed, change `size` by one or make the answer a few letters longer or shorter.
+- The validator does a trial layout at load. A room whose words can't be placed is rejected then, never in the middle of a game. A room may have at most 5 word searches.
 
 If hotspot validation fails during upload, use the visual editor to draw new
 regions, move or resize them, and test clicks against the same hit rules used
@@ -173,6 +198,7 @@ PUZZLE TYPES (use only these)
 - matching: pair each left item with the right item at the same index; the engine shuffles the right column. Fields: left, right (equal-length lists of 2-20 unique strings), answer: "paired"
 - meta: final puzzle. Fields: answer. Its requires lists every puzzle with a gives field.
 - image_hotspot: image path and manually-authored target regions; the upload editor can help set coordinates when the final image is available.
+- word_search: a shared letter grid the engine generates. Fields: size (5-15), words (2-30 words, letters A-Z only, none containing another forwards or backwards, using at most 60% of size×size letters), optional show_words (true/false), directions (all | straight), leftover_answer (optional; the words' letters plus this answer's letters must be at least size×size).
 
 Matching example:
 ```yaml

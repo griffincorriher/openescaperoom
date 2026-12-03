@@ -70,6 +70,9 @@ class LimitsConfig:
     ws_messages_per_sec: int
     ws_connections_per_ip: int
     join_attempts_per_ip_per_min: int
+    # Per player, per word_search puzzle: stops scripts trying every line.
+    word_select_per_sec: int = 4
+    word_select_per_min: int = 60
 
 
 @dataclass(frozen=True)
@@ -237,6 +240,12 @@ def _validate_config(data: dict[str, Any]) -> AppConfig:
                 limits["join_attempts_per_ip_per_min"],
                 "limits.join_attempts_per_ip_per_min",
                 1,
+            ),
+            word_select_per_sec=_require_int(
+                limits["word_select_per_sec"], "limits.word_select_per_sec", 1, 50
+            ),
+            word_select_per_min=_require_int(
+                limits["word_select_per_min"], "limits.word_select_per_min", 1, 600
             ),
         ),
     )

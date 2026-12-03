@@ -1,0 +1,65 @@
+meta:
+  id: star-chart
+  title: The Star Chart
+  author: Party Games Server
+  difficulty: easy
+  est_minutes: 10
+  team_size: "1-6"
+  tags:
+    - starter
+    - word search
+settings:
+  time_limit_min: 15
+  hint_penalty_sec: 60
+  wrong_answer_cooldown_sec: 5
+story:
+  intro: "The astronomer's study is a mess of old charts. Somewhere in them is the name of the map that guides the ship home. Search together: every word one of you circles shows up for the whole team."
+  outro: "The chart unrolls across the table, and the way home is clear."
+puzzles:
+  - id: chart-room
+    title: The Chart Room
+    type: word_search
+    prestory: "The astronomer hid their instruments in a grid of letters."
+    prompt: "Find every instrument in the grid. Tap each letter of a word, in any order. Words run in any direction, including backwards and diagonally."
+    size: 10
+    words: [SEXTANT, COMPASS, LANTERN, QUADRANT, TELESCOPE]
+    show_words: true
+    directions: all
+    requires: []
+    hints:
+      - "Start with the longest word; it has fewer places to hide."
+      - "Look along the diagonals, and remember words can run backwards."
+      - "Tap the first and last letters of a word and every letter between them."
+    solve_text: "With every instrument found, the chart room's drawer slides open."
+    gives: chart
+  - id: night-names
+    title: The Night Names
+    type: word_search
+    prestory: "Seven bright stars are hidden in a tiny grid, but their names are not written down."
+    prompt: "Find the seven star names hidden in the grid (try VEGA first). When all seven are circled, the letters nobody used spell one more word: enter it."
+    size: 6
+    words: [VEGA, RIGEL, ALTAIR, SIRIUS, SPICA, DENEB, MIRA]
+    show_words: false
+    directions: all
+    leftover_answer: "SKY"
+    requires: []
+    hints:
+      - "The stars are Vega, Rigel, Altair, Sirius, Spica, Deneb and Mira."
+      - "Select a whole name, then press Check word."
+      - "Read the three unused letters left to right, top to bottom."
+    solve_text: "The last letters glow: the stars belong to the sky."
+    gives: star
+  - id: the-map
+    title: The Map Home
+    type: meta
+    prestory: "Two fragments lie on the desk. Together they name the map you need."
+    prompt: "Put the fragment from The Night Names before the fragment from The Chart Room."
+    answer: "star chart"
+    requires:
+      - chart-room
+      - night-names
+    hints:
+      - "Each word search gave your team one word."
+      - "The words are star and chart."
+      - "Enter: star chart."
+    solve_text: "The map home is in your hands."

@@ -67,6 +67,8 @@ limits:
   ws_messages_per_sec: 20
   ws_connections_per_ip: 10
   join_attempts_per_ip_per_min: 20
+  word_select_per_sec: 4         # word search selections per player, per puzzle
+  word_select_per_min: 60
 ```
 
 **Example setups:**
@@ -133,6 +135,8 @@ The server owns all game state; browsers only send actions and draw the snapshot
 3. The server pushes a fresh snapshot to everyone affected in that game: the lobby, one team, or the host.
 4. Each browser redraws from the snapshot.
 
+**Gameplay messages.** Player actions: `puzzle.open`, `puzzle.close`, `puzzle.submit`, `puzzle.hint` (each with `puzzle_id`), and `puzzle.word_select` (`puzzle_id`, `cells: [[row, col], …]` in any order) for word searches. A selection is checked by the letters it covers, never stored placements; a failure answers only the sender with `game.word_result` `{ok: false}` (reason `already_found` or `rate_limited` only), and a new find goes to the team as `game.word_found` `{puzzle_id, word, cells, player_id, name, elapsed_sec, leftover_phase}`. Selections are limited per player per puzzle (`limits.word_select_per_sec`, `limits.word_select_per_min`). Word search grids are generated at game start, shared by every team in the game, and never leave memory; unfound words' placements are never sent, and hidden words (`show_words: false`) are never sent until found. `puzzle.close` with an unknown `puzzle_id` gets a generic `puzzle_not_found` error; closing a real puzzle the player isn't on changes nothing. Server messages to a team: `game.snapshot` (puzzle entries carry `id`, `title`, `type`, `state`, `hints_used`, `solve_text`; `gives` only once that puzzle is solved or skipped; the meta entry adds `fragments_total` and `fragments_found`, counts only; open entries add `viewers: [{player_id, name}]` for the recipient's own team), `game.presence` (`viewers` keyed by puzzle id, sent to the team when presence changes), `game.activity`, `game.answer_result`, `game.hint`, and `game.clock`. The playtest host's snapshot also carries `answer`.
+
 ```
 app/
 ├── main.py              # FastAPI app, config, static files, routes, security headers
@@ -161,7 +165,7 @@ Dockerfile
 SECURITY.md
 ```
 
-**Puzzle plugins:** each file in `static/puzzles/` exports `render(el, puzzle, submit)`, and each has a matching checker in `checkers.py`. Adding a puzzle type means adding those two pieces. The client never receives answers.
+**Puzzle plugins:** each file in `static/puzzles/` exports `render(el, puzzle, submit, { send, playerId })`, and each has a matching checker in `checkers.py`. Adding a puzzle type means adding those two pieces. Most modules ignore the fourth argument. A module whose progress is shared live (`word_search`) uses `send` for its own actions and may export `update(message)`, which `client.js` calls with that puzzle's live messages while it is open. The client never receives answers.
 
 **Player identity:** each browser gets a random player ID in `localStorage`. On reconnect or refresh, the server matches the ID within that game and restores the player's name and team.
 
@@ -187,6 +191,7 @@ Players form their own teams; the host can fix things up. Every change shows liv
 - Auto-balance: spread unassigned players into the smallest teams.
 - Rename a team.
 - Lock teams to freeze switching before start.
+- Cancel game (lobby only, after a confirmation): deletes the game, sends every player back to the home page and retires the join code (`host.cancel`; refused once the game has started, which ends with End early instead).
 
 ### When the host presses Start
 
@@ -208,9 +213,10 @@ All teams in a game play the same room at the same time, racing on one shared cl
 
 - **Intro:** every player sees the room's intro slide at start; the clock begins when the host starts the game.
 - **Prestory slides:** when a puzzle unlocks for a team, each member sees its prestory as a full-screen slide with a Begin button. It can be reopened from the puzzle screen.
-- **Puzzle map:** the team's home screen. Every puzzle shows as locked, open or solved, so the team can split up across parallel branches.
+- **Puzzle list:** the team's home screen, a compact list grouped into To solve, Solved, Locked and Final puzzle (room order within each group). Each row shows the puzzle's type or state icon; solved rows show the fragment (`gives`) the team earned, and the meta row shows "N of M fragments". The open puzzle's row is highlighted at every screen size. The room's story sits under the list. On phones an open puzzle replaces the list.
+- **Presence ("who's on what"):** each open row shows the initials of teammates currently viewing that puzzle. Presence is current, in memory only, per team, and never logged; it is cleared when the player closes the puzzle, opens another, disconnects, is removed, or the puzzle is solved or skipped.
 - **Shared progress:** a solve unlocks the next puzzles for the whole team at once and shows the `solve_text` to everyone.
-- **Answers:** checked only on the server. Matching ignores case, spaces and punctuation. A wrong answer starts a short cooldown (`wrong_answer_cooldown_sec`) for that puzzle.
+- **Answers:** checked only on the server. Matching ignores case, spaces and punctuation. A wrong answer starts a short cooldown (`wrong_answer_cooldown_sec`) for that puzzle. The player, and any teammate with that puzzle open, sees the wrong guess and a countdown right under the answer controls, with a red ring on them.
 - **Hints:** revealed one at a time, shared with the whole team, and each adds `hint_penalty_sec` to the team's time.
 - **Split clues:** fragments are dealt round-robin to the team's members; each player sees only their own.
 - **Meta puzzle:** shows the fragments the team has collected from `gives` fields so far.
@@ -232,7 +238,7 @@ Anyone allowed to create games can playtest any room they can access, solo, with
 
 ### Polish
 
-- **Team activity feed:** a side panel showing each teammate's attempts, solves and hints ("Sam tried 1234 on the safe ✗"), so nobody repeats a wrong guess.
+- **Team activity feed:** a sheet opened from the top bar (with an unread dot), newest first, showing the team's wrong guesses with what was tried ("Sam tried 1234 on the safe ✗", trimmed to 60 characters, plain text), hints with their text, word search finds, solves and skips, so nobody repeats a wrong guess. Puzzle opens are not listed (presence shows who is where) but stay in the event log. Only the recipient's team's entries are sent.
 - **Confetti and sound:** a short sound and confetti burst on each solve, a bigger one on finishing. Sounds are small CC0 files in `static/sounds/`, with a mute toggle remembered per browser.
 - **Dark mode:** Flowbite dark mode, following the system setting with a manual toggle.
 
@@ -313,7 +319,7 @@ Creating a game opens a grid of every room this person can play, with "Upload ne
 | Room picker | Game creator | Responsive card grid, badges, room detail modal, upload tile |
 | Join / team lobby | Everyone in the game | Join code display, team cards, avatar groups, Unassigned list, create-team modal |
 | Intro and prestory slides | Players | Full-screen modal over the image, Begin button |
-| Puzzle map | Players | Card grid with lock/check icons, progress bar, timer, activity feed |
+| Puzzle list | Players | Slim top bar with timer, grouped compact rows with type/state icons, fragment chips, meta progress, teammate initials, story; team activity in a sheet opened from the top bar |
 | Puzzle view | Players | Per-type puzzle module, hint accordion, answer input, toasts |
 | Host dashboard | Host | Team progress table, badges, start/lock/pause controls, messages, live leaderboard |
 | Results | Everyone in the game | Standings table, race chart, award cards, your stats |

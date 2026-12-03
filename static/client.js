@@ -1,7 +1,12 @@
 import {
   getHotspotEdits,
   renderHotspotEditors,
-} from "./puzzles/hotspot-editor.js?v=43";
+} from "./puzzles/hotspot-editor.js?v=48";
+import {
+  enableArrowKeys,
+  markSelected,
+  renderPuzzleNav,
+} from "./puzzle-nav.js?v=48";
 
 const statusElement = document.querySelector("#connection-status");
 const gameStatusElement = document.querySelector("#game-status");
@@ -25,7 +30,26 @@ const hostGuideText = document.querySelector("#host-guide-text");
 const hotspotValidationPanel = document.querySelector("#hotspot-validation");
 const lobbyView = document.querySelector("#lobby-view");
 const gameView = document.querySelector("#game-view");
-const gameMain = document.querySelector(".game-main");
+const gameLayout = document.querySelector("#game-layout");
+const activityDialog = document.querySelector("#activity-dialog");
+const openActivityButton = document.querySelector("#open-activity");
+const closeActivityButton = document.querySelector("#close-activity");
+const teamActivityEmpty = document.querySelector("#team-activity-empty");
+const activityDot = document.querySelector("#activity-dot");
+const gameAnnouncer = document.querySelector("#game-announcer");
+const playtestBadge = document.querySelector("#playtest-badge");
+const timerCard = document.querySelector("#timer-card");
+const backToPuzzlesButton = document.querySelector("#back-to-puzzles");
+const closePuzzleButton = document.querySelector("#close-puzzle-button");
+const puzzleSolveTextElement = document.querySelector("#puzzle-solve-text");
+const puzzleFeedback = document.querySelector("#puzzle-feedback");
+const puzzleFeedbackText = document.querySelector("#puzzle-feedback-text");
+const puzzleFeedbackCountdown = document.querySelector("#puzzle-feedback-countdown");
+// Wrong answers start a team-wide cooldown per puzzle: puzzle_id -> ms time.
+const answerCooldowns = new Map();
+let feedbackTimer;
+const mobileQuery = window.matchMedia("(max-width: 56rem)");
+const reducedMotionQuery = window.matchMedia("(prefers-reduced-motion: reduce)");
 const lobbyCodeElement = document.querySelector("#lobby-code");
 const lobbyPhaseElement = document.querySelector("#lobby-phase");
 const appToastElement = document.querySelector("#app-toast");
@@ -42,6 +66,7 @@ const teamNameHelp = document.querySelector("#team-name-help");
 const lockTeamsButton = document.querySelector("#lock-teams-button");
 const autoBalanceButton = document.querySelector("#auto-balance-button");
 const startGameButton = document.querySelector("#start-game-button");
+const cancelGameButton = document.querySelector("#cancel-game-button");
 const roomTitleElement = document.querySelector("#room-title");
 const gameCodeElement = document.querySelector("#game-code");
 const resultsView = document.querySelector("#results-view");
@@ -119,19 +144,28 @@ let raceChart;
 let pendingLobbyAction;
 let renderedResultsGameId;
 let appToastTimer;
+// Teammate presence: { puzzle_id: [{player_id, name}] } for this team only.
+let puzzlePresence = {};
+let lastActivityKey;
+let scrollToPuzzleId;
+const rowEffects = { justSolved: new Set(), highlight: new Set() };
+let rowEffectsTimer;
 const codeCopyResetTimers = new WeakMap();
 const puzzleModules = {
-  text: () => import("./puzzles/text.js?v=43"),
-  multiple_choice: () => import("./puzzles/multiple_choice.js?v=43"),
-  lock: () => import("./puzzles/lock.js?v=43"),
-  split_clue: () => import("./puzzles/split_clue.js?v=43"),
-  cipher: () => import("./puzzles/cipher.js?v=43"),
-  ordering: () => import("./puzzles/ordering.js?v=43"),
-  matching: () => import("./puzzles/matching.js?v=43"),
-  pick_all: () => import("./puzzles/pick_all.js?v=43"),
-  meta: () => import("./puzzles/meta.js?v=43"),
-  image_hotspot: () => import("./puzzles/image_hotspot.js?v=43"),
+  text: () => import("./puzzles/text.js?v=48"),
+  multiple_choice: () => import("./puzzles/multiple_choice.js?v=48"),
+  lock: () => import("./puzzles/lock.js?v=48"),
+  split_clue: () => import("./puzzles/split_clue.js?v=48"),
+  cipher: () => import("./puzzles/cipher.js?v=48"),
+  ordering: () => import("./puzzles/ordering.js?v=48"),
+  matching: () => import("./puzzles/matching.js?v=48"),
+  pick_all: () => import("./puzzles/pick_all.js?v=48"),
+  meta: () => import("./puzzles/meta.js?v=48"),
+  image_hotspot: () => import("./puzzles/image_hotspot.js?v=48"),
+  word_search: () => import("./puzzles/word_search.js?v=48"),
 };
+// The open puzzle's module, for live updates (e.g. word search finds).
+let currentModule;
 const pageUrl = new URL(window.location.href);
 let joinOnConnect = pageUrl.searchParams.get("join");
 
@@ -612,6 +646,7 @@ function renderLobby(snapshot) {
   lockTeamsButton.hidden = snapshot.phase !== "lobby" || snapshot.is_playtest;
   autoBalanceButton.hidden = snapshot.phase !== "lobby" || snapshot.is_playtest;
   startGameButton.hidden = snapshot.phase !== "lobby";
+  cancelGameButton.hidden = snapshot.phase !== "lobby";
   createTeamButton.disabled =
     snapshot.phase !== "lobby" || snapshot.teams_locked;
   teamNameHelp.hidden = hasPlayerName;
@@ -794,67 +829,197 @@ function formatClock(seconds) {
 }
 
 function renderPuzzleMap(snapshot) {
-  if (puzzlePanel.parentElement !== gameMain) {
-    gameMain.insertBefore(puzzlePanel, confettiLayer);
-  }
-  puzzleMapElement.replaceChildren();
-  for (const puzzle of snapshot.puzzles) {
-    const card = makeElement(
-      "article",
-      undefined,
-      "puzzle-entry",
-    );
-    card.dataset.state = puzzle.state;
-    card.dataset.puzzleId = puzzle.id;
-    card.append(
-      makeElement("strong", puzzle.title, "text-base font-semibold"),
-      makeElement("span", puzzle.state === "open" ? "Available" :
-        puzzle.state === "solved" ? "Solved" :
-          puzzle.state === "skipped" ? "Skipped" : "Locked"),
-    );
-    if (puzzle.state === "open") {
-      const openButton = makeElement(
-        "button",
-        "Open puzzle",
-        "button button-primary mt-auto",
-      );
-      openButton.type = "button";
-      openButton.addEventListener("click", () => {
-        send({ type: "puzzle.open", puzzle_id: puzzle.id });
-      });
-      card.append(openButton);
-    } else if (puzzle.solve_text && puzzle.state === "solved") {
-      card.append(makeElement("p", puzzle.solve_text, "puzzle-solve-text"));
-    }
-    if (snapshot.is_playtest && Object.hasOwn(puzzle, "answer")) {
-      const answer = Array.isArray(puzzle.answer)
-        ? puzzle.answer.map((item) =>
-          Array.isArray(item) ? item.join(" → ") : item
-        ).join(" / ")
-        : puzzle.answer && typeof puzzle.answer === "object"
-          ? JSON.stringify(puzzle.answer)
-          : String(puzzle.answer);
-      card.append(makeElement("p", `Answer: ${answer}`, "puzzle-answer"));
-    }
-    puzzleMapElement.append(card);
-  }
-  if (currentPuzzle && !puzzlePanel.hidden) {
-    placePuzzlePanel(currentPuzzle.id);
+  renderPuzzleNav(puzzleMapElement, snapshot.puzzles, {
+    presence: puzzlePresence,
+    selfId: snapshot.player_id,
+    selectedId: currentPuzzle?.id,
+    isPlaytest: snapshot.is_playtest,
+    onSelect: selectPuzzleRow,
+    justSolved: rowEffects.justSolved,
+    highlight: rowEffects.highlight,
+  });
+  if (scrollToPuzzleId) {
+    puzzleMapElement
+      .querySelector(`[data-puzzle-id="${CSS.escape(scrollToPuzzleId)}"]`)
+      ?.scrollIntoView({ block: "nearest" });
+    scrollToPuzzleId = undefined;
   }
 }
 
-function placePuzzlePanel(puzzleId) {
-  puzzleMapElement.querySelector(".puzzle-entry--active")?.classList.remove(
-    "puzzle-entry--active",
-  );
-  const card = puzzleMapElement.querySelector(
-    `[data-puzzle-id="${CSS.escape(puzzleId)}"]`,
-  );
-  if (window.matchMedia("(max-width: 56rem)").matches && card) {
-    card.classList.add("puzzle-entry--active");
-    card.append(puzzlePanel);
+function presenceFromSnapshot(snapshot) {
+  const presence = {};
+  for (const puzzle of snapshot.puzzles) {
+    if (Array.isArray(puzzle.viewers) && puzzle.viewers.length) {
+      presence[puzzle.id] = puzzle.viewers;
+    }
+  }
+  return presence;
+}
+
+// Briefly mark rows that just changed group (solved) or just opened (meta).
+function flashRows(kind, puzzleIds) {
+  if (!puzzleIds.length || reducedMotionQuery.matches) {
+    return;
+  }
+  for (const puzzleId of puzzleIds) {
+    rowEffects[kind].add(puzzleId);
+  }
+  window.clearTimeout(rowEffectsTimer);
+  rowEffectsTimer = window.setTimeout(() => {
+    rowEffects.justSolved.clear();
+    rowEffects.highlight.clear();
+    for (const row of puzzleMapElement.querySelectorAll(
+      ".puzzle-row--just-solved, .puzzle-row--highlight",
+    )) {
+      row.classList.remove("puzzle-row--just-solved", "puzzle-row--highlight");
+    }
+  }, 1600);
+}
+
+function announce(text) {
+  // Clear first so repeating the same sentence is still read out.
+  gameAnnouncer.textContent = "";
+  window.setTimeout(() => {
+    gameAnnouncer.textContent = text;
+  }, 50);
+}
+
+// Compare the previous and new snapshot to animate and announce changes once.
+function noteSnapshotChanges(previous, snapshot) {
+  if (!previous || previous.game_id !== snapshot.game_id) {
+    return;
+  }
+  const before = new Map(previous.puzzles.map((puzzle) => [puzzle.id, puzzle]));
+  const newlySolved = [];
+  const newlyOpened = [];
+  for (const puzzle of snapshot.puzzles) {
+    const old = before.get(puzzle.id);
+    if (!old) {
+      continue;
+    }
+    const wasDone = old.state === "solved" || old.state === "skipped";
+    const isDone = puzzle.state === "solved" || puzzle.state === "skipped";
+    if (!wasDone && isDone) {
+      newlySolved.push(puzzle);
+    }
+    if (old.state === "locked" && puzzle.state === "open") {
+      newlyOpened.push(puzzle);
+    }
+  }
+  flashRows("justSolved", newlySolved.map((puzzle) => puzzle.id));
+  flashRows("highlight", newlyOpened.map((puzzle) => puzzle.id));
+  const messages = [];
+  for (const puzzle of newlySolved) {
+    if (puzzle.state === "skipped") {
+      messages.push(`${puzzle.title} was skipped by the host.`);
+      continue;
+    }
+    const solve = (snapshot.solves || []).findLast(
+      (entry) => entry.puzzle_id === puzzle.id,
+    );
+    const solver = solve?.player_id === snapshot.player_id
+      ? "You"
+      : solve?.player_name || "Your team";
+    messages.push(
+      `${solver} solved ${puzzle.title}${puzzle.gives ? `, giving ${puzzle.gives}` : ""}.`,
+    );
+  }
+  const meta = newlyOpened.find((puzzle) => puzzle.type === "meta");
+  if (meta) {
+    showToast(`${meta.title} is open`, "success");
+  } else if (messages.length) {
+    announce(messages.join(" "));
+  }
+}
+
+function openActivity() {
+  if (!activityDialog.open) {
+    activityDialog.showModal();
+  }
+  activityDot.hidden = true;
+}
+
+function closeActivity() {
+  if (activityDialog.open) {
+    activityDialog.close();
+  }
+}
+
+function setPuzzleOpen(open) {
+  gameLayout.dataset.puzzleOpen = String(open);
+}
+
+function selectPuzzleRow(puzzle) {
+  if (puzzle.state === "solved" || puzzle.state === "skipped") {
+    showSolvedPuzzle(puzzle);
+    return;
+  }
+  send({ type: "puzzle.open", puzzle_id: puzzle.id });
+}
+
+// Solved rows open a read-only summary locally; nothing is sent to the server
+// except closing whatever live puzzle this player had open.
+function showSolvedPuzzle(puzzle) {
+  if (currentPuzzle && !currentPuzzle.review && currentPuzzle.id !== puzzle.id) {
+    send({ type: "puzzle.close", puzzle_id: currentPuzzle.id });
+  }
+  setPuzzlePaused(false);
+  currentPuzzle = { id: puzzle.id, title: puzzle.title, review: true };
+  currentModule = undefined;
+  gameLayout.classList.remove("is-expanded");
+  puzzlePanel.hidden = false;
+  puzzlePanel.dataset.review = "true";
+  setPuzzleOpen(true);
+  puzzleTitleElement.textContent = puzzle.title;
+  puzzlePrestoryElement.textContent = puzzle.state === "skipped"
+    ? "The host skipped this puzzle for your team."
+    : puzzle.gives
+      ? `Solved. It gave your team: ${puzzle.gives}`
+      : "Solved.";
+  puzzleModuleRoot.replaceChildren();
+  puzzleChallenge.hidden = true;
+  beginPuzzleButton.hidden = true;
+  hintButton.hidden = true;
+  puzzleSolveTextElement.textContent = puzzle.solve_text || "";
+  markSelected(puzzleMapElement, puzzle.id);
+  revealPuzzlePanel();
+}
+
+function revealPuzzlePanel() {
+  if (mobileQuery.matches) {
+    gameView.scrollIntoView({ block: "start" });
+    backToPuzzlesButton.focus({ preventScroll: true });
   } else {
-    gameMain.insertBefore(puzzlePanel, confettiLayer);
+    puzzlePanel.scrollIntoView({ block: "nearest", behavior: "smooth" });
+  }
+}
+
+// Close the panel. ``notifyServer`` sends puzzle.close so teammates stop
+// seeing this player on the puzzle (not needed after a solve or skip, which
+// the server already cleared).
+function closePuzzlePanel({ notifyServer = true, returnFocus = false } = {}) {
+  const closing = currentPuzzle;
+  if (notifyServer && closing && !closing.review) {
+    send({ type: "puzzle.close", puzzle_id: closing.id });
+  }
+  puzzlePanel.hidden = true;
+  delete puzzlePanel.dataset.review;
+  currentPuzzle = undefined;
+  currentModule = undefined;
+  clearAnswerFeedback();
+  gameLayout.classList.remove("is-expanded");
+  setPuzzleOpen(false);
+  setPuzzlePaused(gameSnapshot?.paused === true);
+  markSelected(puzzleMapElement, undefined);
+  if (closing) {
+    const row = puzzleMapElement.querySelector(
+      `[data-puzzle-id="${CSS.escape(closing.id)}"]`,
+    );
+    row?.scrollIntoView({ block: "nearest" });
+    if (returnFocus && row?.matches("button")) {
+      row.focus({ preventScroll: true });
+    }
+    scrollToPuzzleId = closing.id;
   }
 }
 
@@ -873,7 +1038,76 @@ function roomAssetUrl(roomId, path) {
   return assetUrl.href;
 }
 
+function cooldownSecondsLeft(puzzleId) {
+  return Math.max(0, Math.ceil(((answerCooldowns.get(puzzleId) || 0) - Date.now()) / 1000));
+}
+
+// Feedback right under the answer controls: what was wrong, and a countdown
+// until the team may guess again. The countdown is aria-hidden so screen
+// readers hear the message once, then "Ready for another try".
+function showAnswerFeedback(puzzleId, text) {
+  if (currentPuzzle?.id !== puzzleId) {
+    return;
+  }
+  window.clearInterval(feedbackTimer);
+  puzzleFeedback.hidden = false;
+  puzzleFeedback.dataset.state = "wrong";
+  puzzleFeedbackText.textContent = text;
+  puzzleModuleRoot.classList.add("is-wrong");
+  if (!reducedMotionQuery.matches) {
+    puzzleModuleRoot.classList.remove("is-shaking");
+    void puzzleModuleRoot.offsetWidth;
+    puzzleModuleRoot.classList.add("is-shaking");
+  }
+  const counting = cooldownSecondsLeft(puzzleId) > 0;
+  const tick = () => {
+    if (currentPuzzle?.id !== puzzleId) {
+      clearAnswerFeedback();
+      return;
+    }
+    const left = cooldownSecondsLeft(puzzleId);
+    if (left > 0) {
+      puzzleFeedbackCountdown.textContent = `Try again in ${left}s.`;
+      return;
+    }
+    window.clearInterval(feedbackTimer);
+    puzzleFeedbackCountdown.textContent = "";
+    if (counting) {
+      puzzleFeedback.dataset.state = "ready";
+      puzzleFeedbackText.textContent = "Ready for another try.";
+      puzzleModuleRoot.classList.remove("is-wrong");
+    }
+  };
+  tick();
+  if (counting) {
+    feedbackTimer = window.setInterval(tick, 250);
+  }
+}
+
+function clearAnswerFeedback() {
+  window.clearInterval(feedbackTimer);
+  puzzleFeedback.hidden = true;
+  puzzleFeedbackText.textContent = "";
+  puzzleFeedbackCountdown.textContent = "";
+  puzzleModuleRoot.classList.remove("is-wrong", "is-shaking");
+}
+
+puzzleModuleRoot.addEventListener("animationend", (event) => {
+  if (event.target === puzzleModuleRoot || event.animationName === "answer-shake") {
+    puzzleModuleRoot.classList.remove("is-shaking");
+  }
+});
+// Typing a new guess clears the red ring (the message stays until ready).
+puzzleModuleRoot.addEventListener("input", () => {
+  puzzleModuleRoot.classList.remove("is-wrong");
+});
+
 function submitPuzzleAnswer(answer) {
+  if (currentPuzzle && cooldownSecondsLeft(currentPuzzle.id) > 0) {
+    // The server would refuse it; say so here instead of an error toast.
+    showAnswerFeedback(currentPuzzle.id, "Too soon.");
+    return false;
+  }
   if (currentPuzzle) {
     send({
       type: "puzzle.submit",
@@ -886,14 +1120,21 @@ function submitPuzzleAnswer(answer) {
 async function renderPuzzle(puzzle) {
   setPuzzlePaused(false);
   currentPuzzle = puzzle;
+  currentModule = undefined;
   puzzlePanel.hidden = false;
-  placePuzzlePanel(puzzle.id);
+  delete puzzlePanel.dataset.review;
+  setPuzzleOpen(true);
+  markSelected(puzzleMapElement, puzzle.id);
   puzzleTitleElement.textContent = puzzle.title;
   puzzlePrestoryElement.textContent = puzzle.prestory;
+  puzzleSolveTextElement.textContent = "";
+  hintButton.hidden = true;
   if (puzzle.image) {
     puzzle.image_url = roomAssetUrl(gameSnapshot.room_id, puzzle.image);
   }
   puzzleModuleRoot.replaceChildren();
+  puzzleModuleRoot.className = "";
+  clearAnswerFeedback();
   puzzleChallenge.hidden = true;
   beginPuzzleButton.hidden = false;
   puzzleHintElement.textContent = (puzzle.revealed_hints || []).join(" ");
@@ -915,18 +1156,23 @@ async function renderPuzzle(puzzle) {
   if (currentPuzzle?.id !== puzzle.id) {
     return;
   }
-  module.render(puzzleModuleRoot, puzzle, submitPuzzleAnswer);
+  currentModule = module;
+  // Playtest host only: the snapshot carries the answer (for word search,
+  // every word's placement), so the module can show where words are.
+  const snapshotEntry = gameSnapshot?.is_playtest
+    ? gameSnapshot.puzzles.find((entry) => entry.id === puzzle.id)
+    : undefined;
+  if (snapshotEntry && Object.hasOwn(snapshotEntry, "answer")) {
+    puzzle.playtest_answer = snapshotEntry.answer;
+  }
+  // Modules that need more than submit (word search) get an action sender.
+  module.render(puzzleModuleRoot, puzzle, submitPuzzleAnswer, {
+    send,
+    playerId: gameSnapshot?.player_id,
+  });
   setPuzzlePaused(gameSnapshot?.paused === true);
-  if (window.matchMedia("(max-width: 56rem)").matches) {
-    puzzlePanel.scrollIntoView({ block: "nearest", behavior: "smooth" });
-  }
+  revealPuzzlePanel();
 }
-
-window.matchMedia("(max-width: 56rem)").addEventListener("change", () => {
-  if (currentPuzzle && !puzzlePanel.hidden) {
-    placePuzzlePanel(currentPuzzle.id);
-  }
-});
 
 function renderResults(snapshot) {
   const results = snapshot.results;
@@ -1158,6 +1404,52 @@ function renderHostDashboard(snapshot) {
   }
 }
 
+// One feed entry as plain DOM (all text via textContent).
+function activityEntry(event, snapshot, players, puzzleNames) {
+  const item = makeElement("li", undefined, "activity-item");
+  item.dataset.type = event.type;
+  const who = event.player_id === snapshot.player_id
+    ? "You"
+    : players.get(event.player_id) || "A teammate";
+  const puzzleName = puzzleNames.get(event.puzzle_id) || "a puzzle";
+  const text = makeElement("p", undefined, "activity-text");
+  const quoted = (value) => makeElement("span", value, "activity-quote");
+  if (event.type === "wrong") {
+    text.append(`${who} tried `);
+    if (event.guess) {
+      text.append(quoted(event.guess), " ");
+    } else {
+      text.append("an answer ");
+    }
+    text.append(`on ${puzzleName}`);
+    const mark = makeElement("span", " ✗", "activity-mark activity-mark--wrong");
+    mark.setAttribute("aria-label", ", wrong");
+    text.append(mark);
+  } else if (event.type === "solve") {
+    text.append(`${who} solved ${puzzleName}`);
+    const mark = makeElement("span", " ✓", "activity-mark activity-mark--solved");
+    mark.setAttribute("aria-hidden", "true");
+    text.append(mark);
+  } else if (event.type === "hint") {
+    text.append(
+      event.hint_number
+        ? `${who} took hint ${event.hint_number} on ${puzzleName}`
+        : `${who} took a hint on ${puzzleName}`,
+    );
+  } else if (event.type === "skip") {
+    text.append(`The host skipped ${puzzleName} for your team`);
+  } else if (event.type === "word_found") {
+    text.append(`${who} found `, quoted(event.word || "a word"), ` in ${puzzleName}`);
+  } else {
+    text.append(`${who} updated ${puzzleName}`);
+  }
+  item.append(makeElement("span", formatClock(event.elapsed_sec), "activity-time"), text);
+  if (event.type === "hint" && event.hint) {
+    item.append(makeElement("p", event.hint, "activity-detail"));
+  }
+  return item;
+}
+
 function renderTeamActivity(snapshot) {
   const players = new Map(
     (lobbySnapshot?.players || []).map((player) => [
@@ -1168,29 +1460,35 @@ function renderTeamActivity(snapshot) {
   const puzzleNames = new Map(
     snapshot.puzzles.map((puzzle) => [puzzle.id, puzzle.title]),
   );
-  const labels = {
-    open: "opened",
-    wrong: "tried an answer for",
-    solve: "solved",
-    hint: "requested a hint for",
-    skip: "had this puzzle skipped:",
-  };
-  teamActivityList.replaceChildren();
-  for (const event of snapshot.activity || []) {
-    const playerName = players.get(event.player_id) || "Team";
-    const puzzleName = puzzleNames.get(event.puzzle_id) || "a puzzle";
-    teamActivityList.append(
-      makeElement(
-        "li",
-        `${formatClock(event.elapsed_sec)} · ${playerName} ${labels[event.type] || "updated"} ${puzzleName}`,
-      ),
-    );
+  const events = (snapshot.activity || []).filter((event) => event.type !== "open");
+  const latest = events.at(-1);
+  const latestKey = latest
+    ? `${latest.type}|${latest.player_id}|${latest.puzzle_id}|${latest.elapsed_sec}|${events.length}`
+    : "";
+  if (
+    lastActivityKey !== undefined
+    && latestKey !== lastActivityKey
+    && latest
+    && latest.player_id !== snapshot.player_id
+    && !activityDialog.open
+  ) {
+    activityDot.hidden = false;
   }
+  lastActivityKey = latestKey;
+  teamActivityEmpty.hidden = events.length > 0;
+  // Newest first: the most recent guesses are what teammates need.
+  teamActivityList.replaceChildren(
+    ...events.slice().reverse().map((event) =>
+      activityEntry(event, snapshot, players, puzzleNames)
+    ),
+  );
 }
 
 function setPuzzlePaused(paused) {
   pausedOverlay.hidden = !paused;
-  const controls = [...puzzlePanel.querySelectorAll("button, input, select")];
+  // Back and Close stay usable while paused so nobody gets stuck in a puzzle.
+  const controls = [...puzzlePanel.querySelectorAll("button, input, select")]
+    .filter((control) => control !== backToPuzzlesButton && control !== closePuzzleButton);
   if (paused) {
     pausedControlStates ||= new Map();
     for (const control of controls) {
@@ -1207,10 +1505,30 @@ function setPuzzlePaused(paused) {
   }
 }
 
+function updateTimer(remainingSec, paused) {
+  gameClockElement.textContent = formatClock(remainingSec);
+  timerCard.dataset.state = paused
+    ? "paused"
+    : remainingSec <= 60
+      ? "low"
+      : "running";
+}
+
 function renderGame(snapshot) {
   const focusedControl = captureFocusedControl();
+  const previousSnapshot = gameSnapshot;
   const previousPhase = gameSnapshot?.phase;
   gameSnapshot = snapshot;
+  puzzlePresence = presenceFromSnapshot(snapshot);
+  noteSnapshotChanges(previousSnapshot, snapshot);
+  // The host skipped (or a teammate solved) the puzzle this player has open,
+  // and no answer result closed it: close it here so the panel isn't stale.
+  if (currentPuzzle && !currentPuzzle.review) {
+    const open = snapshot.puzzles.find((puzzle) => puzzle.id === currentPuzzle.id);
+    if (!open || open.state !== "open" || snapshot.phase !== "playing") {
+      closePuzzlePanel({ notifyServer: false });
+    }
+  }
   const hasResults = snapshot.phase === "results" && Boolean(snapshot.results);
   gameView.hidden = hasResults;
   resultsView.hidden = !hasResults;
@@ -1221,7 +1539,9 @@ function renderGame(snapshot) {
   const displayedCode = snapshot.is_playtest
     ? "Private playtest · no join code"
     : snapshot.code || activeGame?.code || "Code unavailable";
-  gameCodeElement.textContent = displayedCode;
+  gameCodeElement.textContent = snapshot.is_playtest ? "" : displayedCode;
+  gameCodeCopyButton.hidden = snapshot.is_playtest;
+  playtestBadge.hidden = !snapshot.is_playtest;
   resultsGameCodeElement.textContent = displayedCode;
   const copyableCode = snapshot.is_playtest
     ? ""
@@ -1242,12 +1562,12 @@ function renderGame(snapshot) {
     roomIntroImageElement.removeAttribute("src");
   }
   const statusText = snapshot.phase === "results"
-    ? snapshot.end_reason === "time_up" ? "Time is up" : "Game ended"
-    : snapshot.paused ? "Paused" : "In progress";
+    ? snapshot.end_reason === "time_up" ? " · Time is up" : " · Game ended"
+    : snapshot.paused ? " · Paused" : "";
   teamProgressElement.textContent =
-    `${snapshot.team_name}: ${snapshot.team_solved} solved` +
-    `${snapshot.team_skipped ? ` · ${snapshot.team_skipped} skipped` : ""} · ${statusText}`;
-  gameClockElement.textContent = formatClock(snapshot.remaining_sec);
+    `${snapshot.team_name} · ${snapshot.team_solved} of ${snapshot.puzzles.length} solved` +
+    `${snapshot.team_skipped ? ` · ${snapshot.team_skipped} skipped` : ""}${statusText}`;
+  updateTimer(snapshot.remaining_sec, snapshot.paused);
   setPuzzlePaused(snapshot.paused);
   renderPuzzleMap(snapshot);
   renderHostDashboard(snapshot);
@@ -1268,10 +1588,20 @@ function renderGame(snapshot) {
 
 function returnHomeFromResults() {
   send({ type: "game.leave" });
+  resetToHome("Game ended. Start another game or join one.");
+}
+
+// Forget the current game in this browser and show the home page again.
+function resetToHome(statusText) {
   localStorage.removeItem(activeGameKey);
   lobbySnapshot = undefined;
   gameSnapshot = undefined;
   currentPuzzle = undefined;
+  puzzlePresence = {};
+  lastActivityKey = undefined;
+  activityDot.hidden = true;
+  setPuzzleOpen(false);
+  closeActivity();
   confirmStart = false;
   gameView.hidden = true;
   lobbyView.hidden = true;
@@ -1282,8 +1612,7 @@ function returnHomeFromResults() {
   setFormsDisabled(false);
   updateLobbyVisibility();
   gameToastElement.textContent = "";
-  gameStatusElement.textContent =
-    "Game ended. Start another game or join one.";
+  gameStatusElement.textContent = statusText;
   raceChart?.destroy();
   raceChart = undefined;
   renderedResultsGameId = undefined;
@@ -1409,7 +1738,7 @@ function handleMessage(event) {
   } else if (message.type === "game.snapshot") {
     renderGame(message);
   } else if (message.type === "game.clock") {
-    gameClockElement.textContent = formatClock(message.remaining_sec);
+    updateTimer(message.remaining_sec, message.paused);
     if (gameSnapshot) {
       gameSnapshot.paused = message.paused;
       pauseGameButton.dataset.action = message.paused ? "host.resume" : "host.pause";
@@ -1443,16 +1772,6 @@ function handleMessage(event) {
   } else if (message.type === "lobby.started") {
     confirmStart = false;
   } else if (message.type === "game.puzzle") {
-    if (gameSnapshot) {
-      gameSnapshot.activity.push({
-        type: "open",
-        puzzle_id: message.puzzle.id,
-        elapsed_sec: gameSnapshot.elapsed_sec,
-        player_id: gameSnapshot.player_id,
-      });
-      gameSnapshot.activity = gameSnapshot.activity.slice(-30);
-      renderTeamActivity(gameSnapshot);
-    }
     renderPuzzle(message.puzzle);
   } else if (message.type === "game.hint") {
     if (currentPuzzle?.id === message.puzzle_id) {
@@ -1462,27 +1781,76 @@ function handleMessage(event) {
       hintButton.disabled = message.hints_remaining === 0;
     }
   } else if (message.type === "game.answer_result") {
+    // Results are broadcast to the whole team. Only react to the puzzle this
+    // player has open; a teammate solving a different puzzle must not close it.
+    const isMine = message.player_id === gameSnapshot?.player_id;
+    const isOpenPuzzle = currentPuzzle?.id === message.puzzle_id;
     if (message.correct) {
       celebrate(false);
-      puzzlePanel.hidden = true;
-      currentPuzzle = undefined;
-      puzzleMapElement.querySelector(".puzzle-entry--active")?.classList.remove(
-        "puzzle-entry--active",
-      );
-      gameMain.insertBefore(puzzlePanel, confettiLayer);
-      gameStatusElement.textContent = "Correct! Your team has solved the puzzle.";
+      if (isOpenPuzzle && !currentPuzzle.review) {
+        // The server already cleared presence for this puzzle. On phones this
+        // returns to the list, scrolled to the row that just moved to Solved.
+        closePuzzlePanel({ notifyServer: false });
+        gameStatusElement.textContent = isMine
+          ? "Correct! Your team has solved the puzzle."
+          : "A teammate just solved the puzzle you had open.";
+      } else if (isMine) {
+        gameStatusElement.textContent = "Correct! Your team has solved the puzzle.";
+      }
     } else {
-      gameStatusElement.textContent =
-        `Not quite. Wait ${message.cooldown_sec} seconds before trying again.`;
+      // The cooldown is team-wide, so track it even for teammates' guesses.
+      answerCooldowns.set(
+        message.puzzle_id,
+        Date.now() + Math.max(0, Number(message.cooldown_sec) || 0) * 1000,
+      );
+      if (isOpenPuzzle && !currentPuzzle.review) {
+        const guess = typeof message.guess === "string" ? message.guess : "";
+        const name = (lobbySnapshot?.players || []).find(
+          (player) => player.player_id === message.player_id,
+        )?.name || "A teammate";
+        showAnswerFeedback(
+          message.puzzle_id,
+          isMine
+            ? guess ? `Not quite: “${guess}”.` : "Not quite."
+            : guess ? `${name} tried “${guess}”. Not quite.` : `${name}'s guess wasn't right.`,
+        );
+      }
+    }
+  } else if (
+    message.type === "game.word_found" || message.type === "game.word_result"
+  ) {
+    if (
+      currentPuzzle?.id === message.puzzle_id
+      && typeof currentModule?.update === "function"
+    ) {
+      currentModule.update(message);
+    }
+    if (message.type === "game.word_found" && gameSnapshot) {
+      gameSnapshot.activity.push({
+        type: "word_found",
+        word: message.word,
+        puzzle_id: message.puzzle_id,
+        elapsed_sec: message.elapsed_sec,
+        player_id: message.player_id,
+      });
+      gameSnapshot.activity = gameSnapshot.activity.slice(-50);
+      renderTeamActivity(gameSnapshot);
+    }
+  } else if (message.type === "game.presence") {
+    if (gameSnapshot && message.viewers && typeof message.viewers === "object") {
+      puzzlePresence = message.viewers;
+      renderPuzzleMap(gameSnapshot);
     }
   } else if (message.type === "game.host_message") {
     gameToastElement.textContent = `Host: ${message.text}`;
-  } else if (message.type === "game.activity") {
-    if (gameSnapshot) {
-      gameSnapshot.activity.push(message.activity);
-      gameSnapshot.activity = gameSnapshot.activity.slice(-30);
-      renderTeamActivity(gameSnapshot);
-    }
+  } else if (message.type === "game.cancelled") {
+    const wasHost = lobbySnapshot?.is_host === true;
+    const text = wasHost
+      ? "Game cancelled. Start another game or join one."
+      : "The host cancelled the game. Join another game or start your own.";
+    resetToHome(text);
+    setJoinCode("");
+    showToast(wasHost ? "Game cancelled." : "The host cancelled the game.", "warning");
   } else if (message.type === "game.kicked") {
     localStorage.removeItem(activeGameKey);
     gameView.hidden = true;
@@ -1792,6 +2160,10 @@ addTimeForm.addEventListener("submit", (event) => {
   });
 });
 
+document.querySelector("#confirm-cancel-game-button").addEventListener("click", () => {
+  send({ type: "host.cancel" });
+});
+
 document.querySelector("#confirm-end-game-button").addEventListener("click", () => {
   send({ type: "host.end_early" });
 });
@@ -1829,6 +2201,7 @@ hostMessageForm.addEventListener("submit", (event) => {
 beginPuzzleButton.addEventListener("click", () => {
   beginPuzzleButton.hidden = true;
   puzzleChallenge.hidden = false;
+  hintButton.hidden = false;
 });
 
 hintButton.addEventListener("click", () => {
@@ -1837,14 +2210,24 @@ hintButton.addEventListener("click", () => {
   }
 });
 
-document.querySelector("#close-puzzle-button").addEventListener("click", () => {
-  puzzlePanel.hidden = true;
-  currentPuzzle = undefined;
-  puzzleMapElement.querySelector(".puzzle-entry--active")?.classList.remove(
-    "puzzle-entry--active",
-  );
-  gameMain.insertBefore(puzzlePanel, confettiLayer);
+closePuzzleButton.addEventListener("click", () => {
+  closePuzzlePanel({ returnFocus: true });
 });
+
+backToPuzzlesButton.addEventListener("click", () => {
+  closePuzzlePanel({ returnFocus: true });
+});
+
+openActivityButton.addEventListener("click", openActivity);
+closeActivityButton.addEventListener("click", closeActivity);
+// Clicking the dimmed backdrop (outside the sheet) closes it too.
+activityDialog.addEventListener("click", (event) => {
+  if (event.target === activityDialog) {
+    closeActivity();
+  }
+});
+
+enableArrowKeys(puzzleMapElement);
 
 nameForm.addEventListener("submit", (event) => {
   event.preventDefault();

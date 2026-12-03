@@ -612,3 +612,215 @@ def test_playtest_is_private_and_reveals_answers_only_in_host_snapshot():
     )["results"]
     assert "standings" not in playtest_results
     assert lobby.teams
+
+
+def make_two_team_engine():
+    """Two teams of one: host on Astronomers, rival on Navigators."""
+    config = make_config()
+    rooms = RoomStore(config)
+    rooms.load_bundled_rooms()
+    games = GameRegistry(config)
+    lobbies = LobbyManager(config)
+    game = games.create("escape-host-player", "first-light")
+    lobby = lobbies.create_game(game)
+    for player_id in ("escape-guest-player", "escape-rival-player"):
+        games.join(game.code, player_id)
+        lobbies.add_player(game, player_id)
+    lobby.players["escape-host-player"].name = "Host"
+    lobby.players["escape-guest-player"].name = "Guest"
+    lobby.players["escape-rival-player"].name = "Rival"
+    lobby.teams["team-test-1"] = LobbyTeam("team-test-1", "Astronomers")
+    lobby.teams["team-test-2"] = LobbyTeam("team-test-2", "Navigators")
+    lobby.players["escape-host-player"].team_id = "team-test-1"
+    lobby.players["escape-guest-player"].team_id = "team-test-1"
+    lobby.players["escape-rival-player"].team_id = "team-test-2"
+    engine = EscapeEngine(rooms, lobbies)
+    engine.start(game, now=100)
+    return game, engine
+
+
+def _puzzle(snapshot, puzzle_id):
+    return next(item for item in snapshot["puzzles"] if item["id"] == puzzle_id)
+
+
+def test_snapshot_sends_gives_only_after_solving():
+    game, engine = make_engine()
+    snapshot = engine.snapshot(game, recipient_id="escape-host-player", now=101)
+    # Nothing solved yet: no open or locked puzzle reveals its fragment.
+    assert all("gives" not in puzzle for puzzle in snapshot["puzzles"])
+    assert _puzzle(snapshot, "beacon")["state"] == "locked"
+
+    engine.submit_answer(game, "escape-host-player", "compass", "east", now=105)
+    snapshot = engine.snapshot(game, recipient_id="escape-guest-player", now=106)
+    assert _puzzle(snapshot, "compass")["gives"] == "east"
+    assert all(
+        "gives" not in puzzle
+        for puzzle in snapshot["puzzles"]
+        if puzzle["id"] != "compass"
+    )
+    # The serialized snapshot must not contain any unsolved fragment value.
+    serialized = json.dumps(snapshot)
+    for fragment in ("green", "full moon", "signal", "light"):
+        assert f'"{fragment}"' not in serialized
+
+
+def test_meta_entry_counts_fragments_without_revealing_them():
+    game, engine = make_engine()
+    meta = _puzzle(
+        engine.snapshot(game, recipient_id="escape-host-player", now=101), "beacon"
+    )
+    assert meta["fragments_total"] == 6
+    assert meta["fragments_found"] == 0
+    assert "gives" not in meta
+
+    engine.submit_answer(game, "escape-host-player", "compass", "east", now=105)
+    engine.submit_answer(game, "escape-guest-player", "spectrum", "green", now=106)
+    meta = _puzzle(
+        engine.snapshot(game, recipient_id="escape-host-player", now=107), "beacon"
+    )
+    assert meta["fragments_found"] == 2
+    assert meta["fragments_total"] == 6
+
+
+def test_skipped_puzzles_grant_their_fragment_like_the_meta_does():
+    # skip_puzzle adds the puzzle to team.solved, and the meta's
+    # collected_fragments already includes it, so the counts match that.
+    game, engine = make_engine()
+    team_id = next(iter(engine.games[game.game_id].teams))
+    engine.skip_puzzle(game, team_id, "compass", now=105)
+    snapshot = engine.snapshot(game, recipient_id="escape-host-player", now=106)
+    compass = _puzzle(snapshot, "compass")
+    assert compass["state"] == "skipped"
+    assert compass["gives"] == "east"
+    assert _puzzle(snapshot, "beacon")["fragments_found"] == 1
+    engine.submit_answer(
+        game,
+        "escape-host-player",
+        "spectrum",
+        "green",
+        now=107,
+    )
+    team = engine.games[game.game_id].teams[team_id]
+    collected = [
+        candidate["gives"]
+        for candidate in engine._room_for(game)["puzzles"]
+        if candidate["id"] in team.solved and "gives" in candidate
+    ]
+    meta = _puzzle(
+        engine.snapshot(game, recipient_id="escape-host-player", now=108), "beacon"
+    )
+    assert meta["fragments_found"] == len(collected) == 2
+
+
+def test_presence_is_set_on_open_and_cleared_on_close():
+    game, engine = make_engine()
+    engine.open_puzzle(game, "escape-guest-player", "compass", now=101)
+    snapshot = engine.snapshot(game, recipient_id="escape-host-player", now=102)
+    assert _puzzle(snapshot, "compass")["viewers"] == [
+        {"player_id": "escape-guest-player", "name": "Guest"}
+    ]
+    assert "viewers" not in _puzzle(snapshot, "spectrum")
+
+    # Opening a different puzzle moves the player rather than duplicating them.
+    engine.open_puzzle(game, "escape-guest-player", "spectrum", now=103)
+    snapshot = engine.snapshot(game, recipient_id="escape-host-player", now=104)
+    assert "viewers" not in _puzzle(snapshot, "compass")
+    assert [v["name"] for v in _puzzle(snapshot, "spectrum")["viewers"]] == ["Guest"]
+
+    assert engine.close_puzzle(game, "escape-guest-player", "spectrum") is True
+    snapshot = engine.snapshot(game, recipient_id="escape-host-player", now=105)
+    assert all("viewers" not in puzzle for puzzle in snapshot["puzzles"])
+    # ``opened`` stays cumulative for awards; presence is separate.
+    assert "escape-guest-player" in engine.games[game.game_id].teams[
+        "team-test-1"
+    ].opened["spectrum"]
+    # Presence never goes into the event log beyond the existing open event.
+    assert {
+        event["type"] for event in engine.games[game.game_id].events
+    } <= {"unlock", "open"}
+
+
+def test_close_rejects_unknown_puzzle_and_ignores_mismatched_puzzle():
+    game, engine = make_engine()
+    engine.open_puzzle(game, "escape-guest-player", "compass", now=101)
+    with pytest.raises(EscapeEngineError) as error:
+        engine.close_puzzle(game, "escape-guest-player", "no-such-puzzle")
+    assert error.value.code == "puzzle_not_found"
+    # A real puzzle the player is not on changes nothing.
+    assert engine.close_puzzle(game, "escape-guest-player", "spectrum") is False
+    assert engine.games[game.game_id].teams["team-test-1"].viewing == {
+        "escape-guest-player": "compass"
+    }
+
+
+def test_presence_cleared_on_disconnect_solve_skip_and_removal():
+    game, engine = make_engine()
+    team = engine.games[game.game_id].teams["team-test-1"]
+
+    engine.open_puzzle(game, "escape-guest-player", "compass", now=101)
+    assert engine.clear_presence(game.game_id, "escape-guest-player") == "team-test-1"
+    assert team.viewing == {}
+    assert engine.clear_presence(game.game_id, "escape-guest-player") is None
+
+    engine.open_puzzle(game, "escape-guest-player", "compass", now=102)
+    engine.open_puzzle(game, "escape-host-player", "compass", now=102)
+    engine.submit_answer(game, "escape-host-player", "compass", "east", now=103)
+    assert team.viewing == {}
+
+    engine.open_puzzle(game, "escape-guest-player", "spectrum", now=104)
+    engine.skip_puzzle(game, "team-test-1", "spectrum", now=105)
+    assert team.viewing == {}
+
+    engine.open_puzzle(game, "escape-guest-player", "rhythm", now=106)
+    engine.remove_player(game, "escape-guest-player")
+    assert team.viewing == {}
+
+
+def test_presence_and_fragments_are_scoped_to_the_recipients_team():
+    game, engine = make_two_team_engine()
+    engine.open_puzzle(game, "escape-rival-player", "compass", now=101)
+    engine.submit_answer(game, "escape-rival-player", "spectrum", "green", now=102)
+
+    ours = engine.snapshot(game, recipient_id="escape-host-player", now=103)
+    assert all("viewers" not in puzzle for puzzle in ours["puzzles"])
+    assert all("gives" not in puzzle for puzzle in ours["puzzles"])
+    assert _puzzle(ours, "beacon")["fragments_found"] == 0
+    serialized = json.dumps(ours)
+    assert "escape-rival-player" not in serialized.split('"teams"')[0]
+    assert "Rival" not in serialized
+
+    theirs = engine.snapshot(game, recipient_id="escape-rival-player", now=103)
+    assert _puzzle(theirs, "compass")["viewers"][0]["name"] == "Rival"
+    assert _puzzle(theirs, "spectrum")["gives"] == "green"
+
+    event = engine.presence_event(game, "team-test-1")
+    assert event == {"type": "game.presence", "viewers": {}}
+
+
+def test_activity_feed_shows_guesses_and_hint_text_but_not_opens():
+    game, engine = make_two_team_engine()
+    engine.open_puzzle(game, "escape-guest-player", "compass", now=101)
+    wrong = engine.submit_answer(game, "escape-guest-player", "compass", "  we\x07st\n ", now=102)
+    assert wrong == {"correct": False, "cooldown_sec": 5, "guess": "we st"}
+    engine.take_hint(game, "escape-host-player", "compass", now=110)
+    engine.submit_answer(
+        game, "escape-host-player", "rhythm", ["full moon", "new moon", "first quarter"], now=111
+    )
+    engine.submit_answer(game, "escape-host-player", "spectrum", "x" * 200, now=112)
+    engine.submit_answer(game, "escape-rival-player", "compass", "north", now=113)
+
+    feed = engine.snapshot(game, recipient_id="escape-host-player", now=115)["activity"]
+    assert [entry["type"] for entry in feed] == ["wrong", "hint", "wrong", "wrong"]
+    assert feed[0]["guess"] == "we st"  # control characters removed, one line
+    assert feed[1]["hint"] == "Think about where the sun rises."
+    assert feed[1]["hint_number"] == 1
+    assert feed[2]["guess"] == "full moon, new moon, first quarter"
+    assert len(feed[3]["guess"]) == 60 and feed[3]["guess"].endswith("…")
+    # The other team's guess never shows up here.
+    assert "north" not in json.dumps(feed)
+    # Opens stay in the event log (awards use them) but not in the feed.
+    assert any(event["type"] == "open" for event in engine.games[game.game_id].events)
+    # The correct answer never appears in the feed.
+    engine.submit_answer(game, "escape-host-player", "compass", "east", now=120)
+    feed = engine.snapshot(game, recipient_id="escape-host-player", now=121)["activity"]
+    assert feed[-1]["type"] == "solve" and "guess" not in feed[-1]

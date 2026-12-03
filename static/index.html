@@ -5,10 +5,10 @@
     <meta name="viewport" content="width=device-width, initial-scale=1">
     <title>Party Games Server</title>
     <link rel="stylesheet" href="static/vendor/flowbite.min.css?v=3.1.2">
-    <link rel="stylesheet" href="static/style.css?v=35">
+    <link rel="stylesheet" href="static/style.css?v=39">
     <script defer src="static/vendor/flowbite.min.js?v=3.1.2"></script>
     <script src="static/vendor/chart.umd.min.js?v=4.5.1"></script>
-    <script type="module" src="static/client.js?v=43"></script>
+    <script type="module" src="static/client.js?v=48"></script>
   </head>
   <body>
     <div id="app-toast" class="app-toast" role="status" aria-live="polite" aria-atomic="true" hidden></div>
@@ -190,62 +190,81 @@
           <button id="lock-teams-button" type="button"></button>
           <button id="auto-balance-button" type="button">Auto-balance</button>
           <button id="start-game-button" type="button">Start game</button>
+          <button id="cancel-game-button" class="button button-danger" type="button" data-modal-target="cancel-game-modal" data-modal-toggle="cancel-game-modal" hidden>Cancel game</button>
         </section>
       </section>
-      <section id="game-view" class="game-shell mt-8" aria-live="polite" hidden>
-        <div class="game-layout">
+      <section id="game-view" class="game-shell mt-8" hidden>
+        <header class="game-topbar">
+          <div class="game-topbar-title">
+            <h2 id="room-title" class="game-topbar-heading"></h2>
+            <p id="team-progress" class="game-topbar-progress"></p>
+          </div>
+          <div class="game-topbar-meta">
+            <div id="timer-card" class="game-timer" role="timer" aria-labelledby="game-timer-label game-clock">
+              <svg class="game-timer-icon" viewBox="0 0 20 20" fill="none" aria-hidden="true"><circle cx="10" cy="11" r="6.5" stroke="currentColor" stroke-width="1.6"/><path d="M10 7.5V11l2.2 1.6M8 2.5h4" stroke="currentColor" stroke-width="1.6" stroke-linecap="round"/></svg>
+              <span id="game-timer-label" class="visually-hidden">Time remaining</span>
+              <strong id="game-clock">--:--</strong>
+            </div>
+            <button id="copy-game-code" class="code-pill code-copy game-code-pill" type="button">
+              <span>Code</span>
+              <strong id="game-code"></strong>
+              <svg class="code-copy-icon" viewBox="0 0 20 20" fill="none" aria-hidden="true"><rect x="7" y="6" width="9" height="11" rx="1.5" stroke="currentColor" stroke-width="1.5"/><path d="M13 6V4.5A1.5 1.5 0 0 0 11.5 3h-7A1.5 1.5 0 0 0 3 4.5v9A1.5 1.5 0 0 0 4.5 15H7" stroke="currentColor" stroke-width="1.5"/></svg>
+              <span class="code-copy-label" aria-live="polite">Copy</span>
+            </button>
+            <span id="playtest-badge" class="playtest-badge" hidden>Playtest</span>
+            <button id="open-activity" class="button button-secondary game-activity-button" type="button" aria-haspopup="dialog" aria-controls="activity-dialog">Activity<span id="activity-dot" class="activity-dot" hidden><span class="visually-hidden">, new activity</span></span></button>
+            <button id="open-host-controls" class="button button-secondary game-host-button" type="button" data-modal-target="host-controls-modal" data-modal-toggle="host-controls-modal" hidden>Host controls</button>
+          </div>
+        </header>
+
+        <p id="game-toast" role="status" aria-live="polite"></p>
+        <section id="paused-overlay" class="paused-overlay" role="status" hidden>
+          <h3>Game paused</h3>
+          <p>The shared timer and puzzle input are paused.</p>
+        </section>
+        <div id="game-layout" class="game-layout" data-puzzle-open="false">
           <aside class="game-sidebar">
-            <header class="game-header view-header game-title-card">
-              <span class="section-kicker">Escape room in progress</span>
-              <h2 id="room-title" class="section-heading"></h2>
-              <button id="copy-game-code" class="code-pill code-copy" type="button">
-                <span>Join code</span>
-                <strong id="game-code"></strong>
-                <svg class="code-copy-icon" viewBox="0 0 20 20" fill="none" aria-hidden="true"><rect x="7" y="6" width="9" height="11" rx="1.5" stroke="currentColor" stroke-width="1.5"/><path d="M13 6V4.5A1.5 1.5 0 0 0 11.5 3h-7A1.5 1.5 0 0 0 3 4.5v9A1.5 1.5 0 0 0 4.5 15H7" stroke="currentColor" stroke-width="1.5"/></svg>
-                <span class="code-copy-label" aria-live="polite">Copy</span>
-              </button>
-              <div class="timer-card">
-                <span>Time remaining</span>
-                <strong id="game-clock">--:--</strong>
-              </div>
-              <p id="team-progress" class="section-description"></p>
-            </header>
-            <section aria-labelledby="puzzle-map-heading">
-              <h3 id="puzzle-map-heading">Puzzle map</h3>
-              <div id="puzzle-map" class="puzzle-map"></div>
-            </section>
+            <nav id="puzzle-map" class="puzzle-nav" aria-label="Puzzles"></nav>
+            <details id="game-intro" class="game-intro" open>
+              <summary>Story</summary>
+              <img id="room-intro-image" class="puzzle-image" alt="" hidden>
+              <p id="room-intro"></p>
+            </details>
           </aside>
           <div class="game-main">
-            <section class="game-activity" aria-labelledby="activity-heading">
-              <header class="game-section-header">
-                <h3 id="activity-heading">Team activity</h3>
-                <button id="open-host-controls" class="button button-secondary" type="button" data-modal-target="host-controls-modal" data-modal-toggle="host-controls-modal" hidden>Host controls</button>
-              </header>
-              <ul id="team-activity" aria-label="Recent team activity" tabindex="0"></ul>
-            </section>
-            <img id="room-intro-image" class="puzzle-image" alt="" hidden>
-            <p id="room-intro"></p>
-            <p id="game-toast" role="status" aria-live="polite"></p>
-            <section id="paused-overlay" class="paused-overlay" role="status" hidden>
-              <h3>Game paused</h3>
-              <p>The shared timer and puzzle input are paused.</p>
-            </section>
             <div id="confetti-layer" class="confetti-layer" aria-hidden="true"></div>
-            <section id="puzzle-panel" aria-live="polite" hidden>
+            <section id="puzzle-panel" aria-labelledby="puzzle-title" hidden>
+              <button id="back-to-puzzles" class="puzzle-back" type="button"><span aria-hidden="true">←</span> Puzzles</button>
               <h3 id="puzzle-title"></h3>
               <p id="puzzle-prestory"></p>
               <button id="begin-puzzle-button" type="button">Begin puzzle</button>
               <div id="puzzle-challenge" hidden>
                 <div id="puzzle-module-root"></div>
+                <p id="puzzle-feedback" class="puzzle-feedback" role="status" aria-live="polite" hidden><span class="puzzle-feedback-icon" aria-hidden="true">✗</span><span id="puzzle-feedback-text"></span> <span id="puzzle-feedback-countdown" aria-hidden="true"></span></p>
                 <p id="puzzle-hint" role="status" aria-live="polite"></p>
-                <button id="hint-button" type="button">Request hint</button>
               </div>
-              <p id="puzzle-solve-text"></p>
-              <button id="close-puzzle-button" type="button">Close puzzle</button>
+              <p id="puzzle-solve-text" class="puzzle-solve-text"></p>
+              <div class="puzzle-panel-actions">
+                <button id="hint-button" type="button">Request hint</button>
+                <button id="close-puzzle-button" type="button">Close</button>
+              </div>
             </section>
+            <p class="puzzle-empty">Pick a puzzle from the list to start.</p>
           </div>
         </div>
+        <p id="game-announcer" class="visually-hidden" role="status" aria-live="polite" aria-atomic="true"></p>
       </section>
+      <dialog id="activity-dialog" class="activity-dialog" aria-labelledby="activity-heading">
+        <div class="activity-dialog-body">
+        <header class="activity-dialog-header">
+          <h2 id="activity-heading">Team activity</h2>
+          <button id="close-activity" class="button button-quiet" type="button">Close</button>
+        </header>
+        <p class="activity-dialog-help">Newest first. Check here before guessing so nobody repeats a wrong answer.</p>
+        <ol id="team-activity" class="activity-list" aria-label="Recent team activity"></ol>
+        <p id="team-activity-empty" class="activity-empty">Nothing yet. Wrong guesses, hints, finds and solves will show up here.</p>
+        </div>
+      </dialog>
       <div id="host-controls-modal" tabindex="-1" aria-hidden="true" class="modal-backdrop host-controls-modal hidden">
         <div class="modal-dialog host-controls-dialog">
           <section id="game-host-controls" aria-labelledby="game-host-heading" hidden>
@@ -323,6 +342,19 @@
           <ul id="player-stats-list"></ul>
         </section>
       </section>
+      <div id="cancel-game-modal" tabindex="-1" aria-hidden="true" class="modal-backdrop hidden">
+        <div class="modal-dialog">
+          <div class="modal-card rounded-2xl p-6 shadow-xl">
+            <div class="section-icon icon-coral mb-4" aria-hidden="true"><svg viewBox="0 0 24 24" fill="none"><path d="M12 8v5m0 3h.01M10.3 3.8 2.8 17a2 2 0 0 0 1.7 3h15a2 2 0 0 0 1.7-3l-7.5-13.2a2 2 0 0 0-3.4 0Z" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"/></svg></div>
+            <h2 class="section-heading">Cancel this game?</h2>
+            <p class="section-description">Everyone in the lobby goes back to the home page and the join code stops working. This can’t be undone.</p>
+            <div class="modal-actions">
+              <button id="confirm-cancel-game-button" class="button button-danger" type="button" data-modal-hide="cancel-game-modal">Cancel game</button>
+              <button class="button button-quiet" type="button" data-modal-hide="cancel-game-modal">Keep waiting</button>
+            </div>
+          </div>
+        </div>
+      </div>
       <div id="end-game-modal" tabindex="-1" aria-hidden="true" class="modal-backdrop hidden">
         <div class="modal-dialog">
           <div class="modal-card rounded-2xl p-6 shadow-xl">
