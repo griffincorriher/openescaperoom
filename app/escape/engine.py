@@ -6,10 +6,35 @@ from dataclasses import dataclass, field
 from typing import Any
 from random import SystemRandom
 
-from app.escape.checkers import check_answer
+from app.escape.checkers import check_answer, selection_line
+from app.escape.word_search import WordGrid, game_grid
 from app.escape.store import RoomStore
 from app.games import Game
 from app.lobby import LobbyManager
+
+
+ACTIVITY_TYPES = {"wrong", "solve", "hint", "skip", "word_found"}
+ACTIVITY_LIMIT = 50
+MAX_GUESS_CHARS = 60
+
+
+def guess_text(answer: object) -> str:
+    """A short, single-line, plain-text summary of a wrong guess."""
+    if isinstance(answer, dict):
+        return "a spot on the image"
+    if isinstance(answer, list):
+        text = ", ".join(item for item in answer if isinstance(item, str))
+    elif isinstance(answer, str):
+        text = answer
+    else:
+        return ""
+    text = " ".join(
+        "".join(" " if ord(character) < 32 or ord(character) == 127 else character
+                for character in text).split()
+    )
+    if len(text) > MAX_GUESS_CHARS:
+        text = text[: MAX_GUESS_CHARS - 1].rstrip() + "…"
+    return text
 
 
 class EscapeEngineError(ValueError):
@@ -34,6 +59,11 @@ class TeamProgress:
     solve_times: dict[str, float] = field(default_factory=dict)
     unlock_times: dict[str, float] = field(default_factory=dict)
     cooldowns: dict[str, float] = field(default_factory=dict)
+    # Who is looking at which puzzle right now (player_id -> puzzle_id).
+    # Unlike ``opened`` this is current, not cumulative, and never logged.
+    viewing: dict[str, str] = field(default_factory=dict)
+    # word_search finds: puzzle_id -> [{word, cells, player_id, elapsed_sec}]
+    words_found: dict[str, list[dict[str, Any]]] = field(default_factory=dict)
     finished_at: float | None = None
 
 
@@ -49,6 +79,9 @@ class EscapeGameState:
     end_reason: str | None = None
     paused_at: float | None = None
     elapsed_before_pause: float = 0
+    # One grid per word_search puzzle, shared by every team in this game so
+    # the race is fair. Memory only.
+    word_grids: dict[str, WordGrid] = field(default_factory=dict)
 
 
 def encode_cipher(text: str, method: str, shift: int = 0) -> str:
@@ -105,6 +138,14 @@ class EscapeEngine:
             time_limit_sec=room["settings"]["time_limit_min"] * 60,
             teams=teams,
         )
+        for puzzle_id, grid_settings in room.get("word_searches", {}).items():
+            state.word_grids[puzzle_id] = game_grid(
+                grid_settings["size"],
+                grid_settings["words"],
+                directions=grid_settings["directions"],
+                leftover=grid_settings["leftover"],
+                fallback=grid_settings["trial"],
+            )
         self.games[game.game_id] = state
         for team in teams.values():
             for puzzle_id in self._unlocked_ids(room, team):
@@ -169,12 +210,31 @@ class EscapeEngine:
                         "elapsed_sec": event["elapsed_sec"],
                     }
                 )
+        viewers = self._presence(game, team)
         team_puzzles = []
         for puzzle in room["puzzles"]:
             puzzle_id = puzzle["id"]
             unlocked = puzzle_id in self._unlocked_ids(room, team)
+            entry: dict[str, Any] = {}
+            # A puzzle's ``gives`` is part of the meta answer, so it is only
+            # sent once the team has it (the meta already lists it then).
+            if puzzle_id in team.solved and "gives" in puzzle:
+                entry["gives"] = puzzle["gives"]
+            if puzzle["type"] == "meta":
+                fragment_ids = [
+                    required_id
+                    for required_id in puzzle["requires"]
+                    if "gives" in room["puzzle_by_id"].get(required_id, {})
+                ]
+                entry["fragments_total"] = len(fragment_ids)
+                entry["fragments_found"] = sum(
+                    1 for required_id in fragment_ids if required_id in team.solved
+                )
+            if puzzle_id in viewers:
+                entry["viewers"] = viewers[puzzle_id]
             team_puzzles.append(
                 {
+                    **entry,
                     "id": puzzle_id,
                     "title": puzzle["title"],
                     "type": puzzle["type"],
@@ -194,7 +254,9 @@ class EscapeEngine:
                     **(
                         {
                             "answer": (
-                                list(
+                                self._word_search_answer(state, room, puzzle_id)
+                                if puzzle["type"] == "word_search"
+                                else list(
                                     zip(puzzle["left"], puzzle["right"], strict=True)
                                 )
                                 if puzzle["type"] == "matching"
@@ -235,7 +297,7 @@ class EscapeEngine:
             "teams": team_snapshots,
             "puzzles": team_puzzles,
             "solves": solved_puzzles,
-            "activity": self._activity_for_team(state, team),
+            "activity": self._activity_for_team(state, team, room),
         }
         if state.ended_at is not None:
             results = self.results(game, now=current_time)
@@ -267,27 +329,38 @@ class EscapeEngine:
         return game_snapshot
 
     def _activity_for_team(
-        self, state: EscapeGameState, team: TeamProgress
+        self, state: EscapeGameState, team: TeamProgress, room: dict[str, Any]
     ) -> list[dict[str, Any]]:
-        return [
-            {
+        """The team's recent feed: what was tried, solved, hinted or found.
+
+        Opens are left out (presence on the puzzle list shows who is where),
+        but stay in the event log for awards. Everything here is already
+        known to this team; nothing comes from other teams.
+        """
+        feed = []
+        for event in state.events:
+            if event.get("team_id") != team.team_id or event["type"] not in ACTIVITY_TYPES:
+                continue
+            entry: dict[str, Any] = {
                 "type": event["type"],
                 "puzzle_id": event.get("puzzle_id"),
                 "elapsed_sec": int(
-                    max(
-                        0,
-                        event.get(
-                            "elapsed_sec",
-                            event["timestamp"] - state.started_at,
-                        ),
-                    )
+                    max(0, event.get("elapsed_sec", event["timestamp"] - state.started_at))
                 ),
                 "player_id": event.get("player_id"),
             }
-            for event in state.events
-            if event.get("team_id") == team.team_id
-            and event["type"] in {"open", "wrong", "solve", "hint", "skip"}
-        ][-30:]
+            if event["type"] == "word_found":
+                entry["word"] = event["word"]
+            elif event["type"] == "wrong" and "guess" in event:
+                entry["guess"] = event["guess"]
+            elif event["type"] == "hint":
+                hints = room["puzzle_by_id"].get(event.get("puzzle_id"), {}).get("hints", [])
+                index = event.get("hint_index")
+                if isinstance(index, int) and 0 <= index < len(hints):
+                    entry["hint"] = hints[index]
+                    entry["hint_number"] = index + 1
+            feed.append(entry)
+        return feed[-ACTIVITY_LIMIT:]
 
     def open_puzzle(
         self, game: Game, player_id: str, puzzle_id: str, *, now: float | None = None
@@ -301,6 +374,7 @@ class EscapeEngine:
         if puzzle_id not in self._unlocked_ids(room, team):
             raise EscapeEngineError("puzzle_locked")
         team.opened.setdefault(puzzle_id, set()).add(player_id)
+        team.viewing[player_id] = puzzle_id
         self._record(
             state,
             "open",
@@ -310,7 +384,7 @@ class EscapeEngine:
             puzzle_id=puzzle_id,
             elapsed_sec=round(self._elapsed(state, current_time), 3),
         )
-        return self._public_puzzle(puzzle, team, player_id, room)
+        return self._public_puzzle(puzzle, team, player_id, room, state, game)
 
     def submit_answer(
         self,
@@ -331,6 +405,11 @@ class EscapeEngine:
             raise EscapeEngineError("puzzle_locked")
         if puzzle_id in team.solved:
             raise EscapeEngineError("puzzle_already_solved")
+        if puzzle["type"] == "word_search" and not self._leftover_phase(
+            room, team, puzzle_id
+        ):
+            # Words are found by selection; text is only for the leftover phrase.
+            raise EscapeEngineError("invalid_answer")
         cooldown = team.cooldowns.get(puzzle_id, 0)
         if current_time < cooldown:
             raise EscapeEngineError("answer_cooldown")
@@ -368,49 +447,7 @@ class EscapeEngine:
 
         correct = check_answer(puzzle, answer)
         if correct:
-            team.solved.add(puzzle_id)
-            elapsed = self._elapsed(state, current_time)
-            team.solve_times[puzzle_id] = elapsed
-            team.solves_by_player[player_id] = team.solves_by_player.get(player_id, 0) + 1
-            self._record(
-                state,
-                "solve",
-                current_time,
-                player_id=player_id,
-                team_id=team.team_id,
-                puzzle_id=puzzle_id,
-                elapsed_sec=round(elapsed, 3),
-                solve_text=puzzle["solve_text"],
-            )
-            for newly_unlocked in self._unlocked_ids(room, team):
-                if newly_unlocked not in team.unlock_times:
-                    team.unlock_times[newly_unlocked] = elapsed
-                    self._record(
-                        state,
-                        "unlock",
-                        current_time,
-                        team_id=team.team_id,
-                        puzzle_id=newly_unlocked,
-                        elapsed_sec=round(elapsed, 3),
-                    )
-            meta_id = next(
-                item["id"] for item in room["puzzles"] if item["type"] == "meta"
-            )
-            if puzzle_id == meta_id:
-                team.finished_at = current_time
-                self._record(
-                    state,
-                    "finish",
-                    current_time,
-                    player_id=player_id,
-                    team_id=team.team_id,
-                    puzzle_id=puzzle_id,
-                    elapsed_sec=round(self._elapsed(state, current_time), 3),
-                )
-                if all(
-                    progress.finished_at is not None for progress in state.teams.values()
-                ):
-                    self._end(state, current_time, "finished")
+            self._mark_solved(state, room, team, puzzle, player_id, current_time)
         else:
             team.wrong_attempts[player_id] = team.wrong_attempts.get(player_id, 0) + 1
             cooldown_seconds = room["settings"]["wrong_answer_cooldown_sec"]
@@ -423,8 +460,172 @@ class EscapeEngine:
                 team_id=team.team_id,
                 puzzle_id=puzzle_id,
                 elapsed_sec=round(self._elapsed(state, current_time), 3),
+                # Shown to teammates so nobody repeats a failed guess. It is
+                # player input, never the correct answer.
+                guess=guess_text(answer),
             )
-        return {"correct": correct, "cooldown_sec": room["settings"]["wrong_answer_cooldown_sec"]}
+        result = {
+            "correct": correct,
+            "cooldown_sec": room["settings"]["wrong_answer_cooldown_sec"],
+        }
+        if not correct:
+            # Sent to this team only, so the player and teammates on the same
+            # puzzle see what was tried. Image clicks have no text to show.
+            result["guess"] = "" if isinstance(answer, dict) else guess_text(answer)
+        return result
+
+    def _mark_solved(
+        self,
+        state: EscapeGameState,
+        room: dict[str, Any],
+        team: TeamProgress,
+        puzzle: dict[str, Any],
+        player_id: str,
+        current_time: float,
+    ) -> None:
+        """The one solve path: credit, unlocks, meta finish and game end."""
+        puzzle_id = puzzle["id"]
+        team.solved.add(puzzle_id)
+        self._clear_viewers(team, puzzle_id)
+        elapsed = self._elapsed(state, current_time)
+        team.solve_times[puzzle_id] = elapsed
+        team.solves_by_player[player_id] = team.solves_by_player.get(player_id, 0) + 1
+        self._record(
+            state,
+            "solve",
+            current_time,
+            player_id=player_id,
+            team_id=team.team_id,
+            puzzle_id=puzzle_id,
+            elapsed_sec=round(elapsed, 3),
+            solve_text=puzzle["solve_text"],
+        )
+        for newly_unlocked in self._unlocked_ids(room, team):
+            if newly_unlocked not in team.unlock_times:
+                team.unlock_times[newly_unlocked] = elapsed
+                self._record(
+                    state,
+                    "unlock",
+                    current_time,
+                    team_id=team.team_id,
+                    puzzle_id=newly_unlocked,
+                    elapsed_sec=round(elapsed, 3),
+                )
+        meta_id = next(
+            item["id"] for item in room["puzzles"] if item["type"] == "meta"
+        )
+        if puzzle_id == meta_id:
+            team.finished_at = current_time
+            self._record(
+                state,
+                "finish",
+                current_time,
+                player_id=player_id,
+                team_id=team.team_id,
+                puzzle_id=puzzle_id,
+                elapsed_sec=round(self._elapsed(state, current_time), 3),
+            )
+            if all(
+                progress.finished_at is not None for progress in state.teams.values()
+            ):
+                self._end(state, current_time, "finished")
+
+    def select_word(
+        self,
+        game: Game,
+        player_id: str,
+        puzzle_id: str,
+        cells: object,
+        *,
+        now: float | None = None,
+    ) -> dict[str, Any]:
+        """Check a word search selection. Cells may be in any order.
+
+        Returns {"ok": True, "word", "cells", "solved", "leftover_phase",
+        "elapsed_sec"} on a new find, {"ok": False, "reason": "already_found"}
+        for a word this team already has, and {"ok": False} for anything
+        else (no further detail is ever given).
+        """
+        state, room, team, current_time = self._active_context(
+            game, player_id, now=now
+        )
+        puzzle = room["puzzle_by_id"].get(puzzle_id)
+        if puzzle is None or puzzle["type"] != "word_search":
+            raise EscapeEngineError("puzzle_not_found")
+        if puzzle_id not in self._unlocked_ids(room, team):
+            raise EscapeEngineError("puzzle_locked")
+        if puzzle_id in team.solved:
+            raise EscapeEngineError("puzzle_already_solved")
+        settings = room["word_searches"][puzzle_id]
+        grid = state.word_grids[puzzle_id]
+        line = selection_line(
+            cells, settings["size"], straight_only=settings["directions"] == "straight"
+        )
+        if line is None:
+            return {"ok": False}
+        forward = "".join(grid.rows[row][col] for row, col in line)
+        found_words = {find["word"] for find in team.words_found.get(puzzle_id, [])}
+        word = None
+        ordered = line
+        for candidate, candidate_cells in ((forward, line), (forward[::-1], line[::-1])):
+            if candidate in settings["words"]:
+                if candidate in found_words:
+                    return {"ok": False, "reason": "already_found"}
+                word, ordered = candidate, candidate_cells
+                break
+        if word is None:
+            return {"ok": False}
+        elapsed = round(self._elapsed(state, current_time), 3)
+        find = {
+            "word": word,
+            "cells": [[row, col] for row, col in ordered],
+            "player_id": player_id,
+            "elapsed_sec": elapsed,
+        }
+        team.words_found.setdefault(puzzle_id, []).append(find)
+        self._record(
+            state,
+            "word_found",
+            current_time,
+            player_id=player_id,
+            team_id=team.team_id,
+            puzzle_id=puzzle_id,
+            word=word,
+            elapsed_sec=elapsed,
+        )
+        all_found = len(team.words_found[puzzle_id]) == len(settings["words"])
+        solved = all_found and settings["leftover"] is None
+        if solved:
+            self._mark_solved(state, room, team, puzzle, player_id, current_time)
+        return {
+            "ok": True,
+            **find,
+            "solved": solved,
+            "leftover_phase": all_found and not solved,
+        }
+
+    @staticmethod
+    def _leftover_phase(room: dict[str, Any], team: TeamProgress, puzzle_id: str) -> bool:
+        settings = room.get("word_searches", {}).get(puzzle_id)
+        return (
+            settings is not None
+            and settings["leftover"] is not None
+            and puzzle_id not in team.solved
+            and len(team.words_found.get(puzzle_id, [])) == len(settings["words"])
+        )
+
+    @staticmethod
+    def _word_search_answer(
+        state: EscapeGameState, room: dict[str, Any], puzzle_id: str
+    ) -> dict[str, Any]:
+        """Playtest-host only: every word with its placement."""
+        settings = room["word_searches"][puzzle_id]
+        grid = state.word_grids.get(puzzle_id)
+        return {
+            "words": list(settings["words"]),
+            "placements": grid.placement_lists() if grid is not None else {},
+            "leftover_answer": settings["leftover"],
+        }
 
     def set_paused(
         self, game: Game, paused: bool, *, now: float | None = None
@@ -491,6 +692,7 @@ class EscapeEngine:
         current_time = time.monotonic() if now is None else now
         team.solved.add(puzzle_id)
         team.skipped.add(puzzle_id)
+        self._clear_viewers(team, puzzle_id)
         team.solve_times[puzzle_id] = self._elapsed(state, current_time)
         team.skip_penalty_sec += game.skip_penalty_sec
         self._record(
@@ -528,8 +730,73 @@ class EscapeEngine:
             team.members.discard(player_id)
             team.wrong_attempts.pop(player_id, None)
             team.solves_by_player.pop(player_id, None)
+            team.viewing.pop(player_id, None)
             for opened in team.opened.values():
                 opened.discard(player_id)
+
+    def close_puzzle(self, game: Game, player_id: str, puzzle_id: str) -> bool:
+        """Clear this player's presence on ``puzzle_id``.
+
+        Unknown puzzle ids are rejected with a generic error. A known puzzle
+        the player is not currently viewing changes nothing and returns False.
+        Closing is allowed while paused or after the game ends: it only ever
+        removes presence.
+        """
+        state = self._state(game)
+        room = self._room_for(game)
+        self._sync_members(game, state)
+        if puzzle_id not in room["puzzle_by_id"]:
+            raise EscapeEngineError("puzzle_not_found")
+        team = self._team_for_player(state, player_id)
+        if team.viewing.get(player_id) != puzzle_id:
+            return False
+        team.viewing.pop(player_id)
+        return True
+
+    def clear_presence(self, game_id: str, player_id: str) -> str | None:
+        """Drop a player's presence (e.g. on disconnect). Returns the team id
+        whose presence changed, or None if nothing changed."""
+        state = self.games.get(game_id)
+        if state is None:
+            return None
+        for team in state.teams.values():
+            if team.viewing.pop(player_id, None) is not None:
+                return team.team_id
+        return None
+
+    def presence_event(self, game: Game, team_id: str) -> dict[str, Any] | None:
+        state = self.games.get(game.game_id)
+        team = state.teams.get(team_id) if state is not None else None
+        if team is None:
+            return None
+        self._sync_members(game, state)
+        return {"type": "game.presence", "viewers": self._presence(game, team)}
+
+    def _presence(
+        self, game: Game, team: TeamProgress
+    ) -> dict[str, list[dict[str, str]]]:
+        lobby = self.lobbies.states.get(game.game_id)
+        players = lobby.players if lobby is not None else {}
+        viewers: dict[str, list[dict[str, str]]] = {}
+        for player_id, puzzle_id in team.viewing.items():
+            # Members can change (host moves, kicks); only report current ones.
+            if player_id not in team.members:
+                continue
+            player = players.get(player_id)
+            name = (player.name if player is not None else None) or "Player"
+            viewers.setdefault(puzzle_id, []).append(
+                {"player_id": player_id, "name": name}
+            )
+        for entries in viewers.values():
+            entries.sort(key=lambda item: (item["name"].casefold(), item["player_id"]))
+        return viewers
+
+    @staticmethod
+    def _clear_viewers(team: TeamProgress, puzzle_id: str) -> None:
+        for player_id in [
+            viewer for viewer, viewed in team.viewing.items() if viewed == puzzle_id
+        ]:
+            team.viewing.pop(player_id)
 
     def take_hint(
         self, game: Game, player_id: str, puzzle_id: str, *, now: float | None = None
@@ -788,6 +1055,8 @@ class EscapeEngine:
         team: TeamProgress,
         player_id: str,
         room: dict[str, Any],
+        state: EscapeGameState,
+        game: Game,
     ) -> dict[str, Any]:
         fields = (
             "id",
@@ -831,6 +1100,34 @@ class EscapeEngine:
         if puzzle["type"] == "ordering":
             public["items"] = list(puzzle["items"])
             SystemRandom().shuffle(public["items"])
+        if puzzle["type"] == "word_search":
+            settings = room["word_searches"][puzzle["id"]]
+            grid = state.word_grids[puzzle["id"]]
+            lobby = self.lobbies.states.get(game.game_id)
+            players = lobby.players if lobby is not None else {}
+            public["size"] = settings["size"]
+            public["grid"] = grid.public_rows()
+            public["directions"] = settings["directions"]
+            public["show_words"] = settings["show_words"]
+            if settings["show_words"]:
+                public["words"] = list(settings["words"])
+            else:
+                public["word_count"] = len(settings["words"])
+            # Only this team's finds; placements of unfound words never leave.
+            public["found"] = [
+                {
+                    **find,
+                    "name": (
+                        players[find["player_id"]].name
+                        if find["player_id"] in players
+                        and players[find["player_id"]].name
+                        else "Player"
+                    ),
+                }
+                for find in team.words_found.get(puzzle["id"], [])
+            ]
+            public["leftover_phase"] = self._leftover_phase(room, team, puzzle["id"])
+            public["has_leftover"] = settings["leftover"] is not None
         if puzzle["type"] == "matching":
             public["left"] = list(puzzle["left"])
             public["right"] = list(puzzle["right"])

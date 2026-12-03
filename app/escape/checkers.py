@@ -98,8 +98,60 @@ def _check_pick_all(puzzle: dict[str, Any], answer: object) -> bool:
     )
 
 
+def selection_line(
+    cells: object, size: int, *, straight_only: bool = False
+) -> list[tuple[int, int]] | None:
+    """Validate a word search selection and return its cells in line order.
+
+    ``cells`` may arrive in any order. It must be a list of 2..size distinct
+    [row, col] integer pairs (bools and floats rejected) inside the grid that
+    form one unbroken straight line: a row, a column or (unless
+    ``straight_only``) a 45° diagonal, one cell per step. Returns None for
+    anything else. The returned order runs top-to-bottom, then left-to-right;
+    callers read it both ways.
+    """
+    if type(size) is not int or size < 2:
+        return None
+    if not isinstance(cells, list) or not 2 <= len(cells) <= size:
+        return None
+    points: list[tuple[int, int]] = []
+    for cell in cells:
+        if (
+            not isinstance(cell, list)
+            or len(cell) != 2
+            or type(cell[0]) is not int
+            or type(cell[1]) is not int
+            or not 0 <= cell[0] < size
+            or not 0 <= cell[1] < size
+        ):
+            return None
+        points.append((cell[0], cell[1]))
+    if len(set(points)) != len(points):
+        return None
+    points.sort()
+    (row0, col0), (row1, col1) = points[0], points[1]
+    step = (row1 - row0, col1 - col0)
+    allowed = {(0, 1), (1, 0)} if straight_only else {(0, 1), (1, 0), (1, 1), (1, -1)}
+    if step not in allowed:
+        return None
+    for index, (row, col) in enumerate(points):
+        if (row, col) != (row0 + step[0] * index, col0 + step[1] * index):
+            return None
+    return points
+
+
 def check_answer(puzzle: dict[str, Any], answer: object) -> bool:
     puzzle_type = puzzle.get("type")
+    if puzzle_type == "word_search":
+        # Only the leftover-letters phrase is ever submitted as text; words
+        # are found through selections (see EscapeEngine.select_word).
+        expected = puzzle.get("leftover_answer")
+        return (
+            isinstance(expected, str)
+            and isinstance(answer, str)
+            and bool(normalize_answer(expected))
+            and normalize_answer(expected) == normalize_answer(answer)
+        )
     if puzzle_type == "image_hotspot":
         return _check_hotspot(puzzle, answer)
     if puzzle_type == "matching":

@@ -1,4 +1,4 @@
-import { isHotspotHit, validateHotspot, formatPercent } from "./hotspot.js?v=43";
+import { isHotspotHit, validateHotspot, formatPercent } from "./hotspot.js?v=48";
 
 const MIN_DRAW_SIZE = 0.5;
 const editorStates = new WeakMap();

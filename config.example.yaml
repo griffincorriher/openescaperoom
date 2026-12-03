@@ -36,3 +36,5 @@ limits:
   ws_messages_per_sec: 20
   ws_connections_per_ip: 10
   join_attempts_per_ip_per_min: 20
+  word_select_per_sec: 4         # word search selections per player, per puzzle
+  word_select_per_min: 60

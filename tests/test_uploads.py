@@ -273,6 +273,7 @@ def test_private_upload_needs_token_to_list_and_create_game():
         )
         assert [room["id"] for room in catalog.json()["rooms"]] == [
             "first-light",
+            "star-chart",
             "community-room",
         ]
         assert catalog.headers["cache-control"] == "no-store"
@@ -325,7 +326,8 @@ def test_public_upload_is_private_until_uploader_publishes_it():
             token = uploaded.json()["room_token"]
             assert uploaded.json()["room"]["published"] is False
             assert [room["id"] for room in client.get("/api/rooms").json()["rooms"]] == [
-                "first-light"
+                "first-light",
+                "star-chart",
             ]
 
             private_catalog = client.get(
@@ -334,6 +336,7 @@ def test_public_upload_is_private_until_uploader_publishes_it():
             )
             assert [room["id"] for room in private_catalog.json()["rooms"]] == [
                 "first-light",
+                "star-chart",
                 "community-room",
             ]
             assert client.post("/api/uploads/community-room/publish").status_code == 404
@@ -360,6 +363,7 @@ def test_public_upload_is_private_until_uploader_publishes_it():
             public_catalog = client.get("/api/rooms")
             assert [room["id"] for room in public_catalog.json()["rooms"]] == [
                 "first-light",
+                "star-chart",
                 "community-room",
             ]
             assert public_catalog.json()["rooms"][1]["published"] is True

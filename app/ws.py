@@ -48,6 +48,9 @@ class WebSocketHub:
         self._message_limiter = SlidingWindowRateLimiter()
         self._create_limiter = SlidingWindowRateLimiter()
         self._join_limiter = SlidingWindowRateLimiter()
+        # word_search selections, keyed per game + player + puzzle.
+        self._word_second_limiter = SlidingWindowRateLimiter()
+        self._word_minute_limiter = SlidingWindowRateLimiter()
         self._lock = asyncio.Lock()
 
     async def serve(self, websocket: WebSocket, player_id: str) -> None:
@@ -95,6 +98,7 @@ class WebSocketHub:
         except WebSocketDisconnect:
             pass
         finally:
+            dropped_game_id: str | None = None
             async with self._lock:
                 current_key = (connection.game_id, player_id)
                 current = self.connections.get(current_key)
@@ -102,6 +106,29 @@ class WebSocketHub:
                     self.connections.pop(current_key)
                     self._disconnect(connection)
                     self._connection_limiter.release(client_ip)
+                    dropped_game_id = connection.game_id
+            if dropped_game_id is not None:
+                await self._drop_presence(dropped_game_id, player_id)
+
+    async def _drop_presence(self, game_id: str, player_id: str) -> None:
+        team_id = self.escape_engine.clear_presence(game_id, player_id)
+        game = self.games.games_by_id.get(game_id)
+        if team_id is not None and game is not None:
+            await self._broadcast_presence(game, team_id)
+
+    async def _broadcast_presence(self, game: Game, team_id: str) -> None:
+        event = self.escape_engine.presence_event(game, team_id)
+        if event is None:
+            return
+        for player_id in self.escape_engine.games[game.game_id].teams[team_id].members:
+            recipient = self.connections.get((game.game_id, player_id))
+            if recipient is None:
+                continue
+            try:
+                await recipient.websocket.send_json(event)
+            except (RuntimeError, WebSocketDisconnect):
+                # The recipient is mid-disconnect; its own cleanup handles it.
+                continue
 
     def _disconnect(self, connection: PlayerConnection) -> None:
         if connection.game_id is not None:
@@ -314,21 +341,21 @@ class WebSocketHub:
                 team = self.escape_engine._team_for_player(
                     state, connection.player_id
                 )
-                activity = {
-                    "type": "game.activity",
-                    "activity": {
-                        "type": "open",
-                        "puzzle_id": puzzle_id,
-                        "elapsed_sec": self.escape_engine.clock(game)[
-                            "elapsed_sec"
-                        ],
-                        "player_id": connection.player_id,
-                    },
-                }
-                for player_id in team.members - {connection.player_id}:
-                    recipient = self.connections.get((game.game_id, player_id))
-                    if recipient is not None:
-                        await recipient.websocket.send_json(activity)
+                # Opens aren't in the activity feed; presence shows who's where.
+                await self._broadcast_presence(game, team.team_id)
+                return
+            if action == "puzzle.word_select":
+                await self._word_select(connection, game, puzzle_id, payload)
+                return
+            if action == "puzzle.close":
+                if self.escape_engine.close_puzzle(
+                    game, connection.player_id, puzzle_id
+                ):
+                    state = self.escape_engine.games[game.game_id]
+                    team = self.escape_engine._team_for_player(
+                        state, connection.player_id
+                    )
+                    await self._broadcast_presence(game, team.team_id)
                 return
             if action == "puzzle.submit":
                 result = self.escape_engine.submit_answer(
@@ -342,6 +369,7 @@ class WebSocketHub:
                     {
                         "type": "game.answer_result",
                         "puzzle_id": puzzle_id,
+                        "player_id": connection.player_id,
                         **result,
                     },
                 )
@@ -372,6 +400,78 @@ class WebSocketHub:
         except EscapeEngineError as exc:
             await websocket.send_json({"type": "error", "error": exc.code})
 
+    async def _word_select(
+        self,
+        connection: PlayerConnection,
+        game: Game,
+        puzzle_id: str,
+        payload: dict[str, object],
+    ) -> None:
+        websocket = connection.websocket
+        key = f"{game.game_id}\x00{connection.player_id}\x00{puzzle_id}"
+        limits = self.config.limits
+        # Both windows apply: a short burst cap and a per-minute cap.
+        if not self._word_second_limiter.allow(
+            key, limit=limits.word_select_per_sec, window_seconds=1
+        ) or not self._word_minute_limiter.allow(
+            key, limit=limits.word_select_per_min, window_seconds=60
+        ):
+            await websocket.send_json(
+                {
+                    "type": "game.word_result",
+                    "puzzle_id": puzzle_id,
+                    "ok": False,
+                    "reason": "rate_limited",
+                }
+            )
+            return
+        result = self.escape_engine.select_word(
+            game, connection.player_id, puzzle_id, payload.get("cells")
+        )
+        if not result["ok"]:
+            response: dict[str, object] = {
+                "type": "game.word_result",
+                "puzzle_id": puzzle_id,
+                "ok": False,
+            }
+            if result.get("reason") == "already_found":
+                response["reason"] = "already_found"
+            await websocket.send_json(response)
+            return
+        state = self.escape_engine.games[game.game_id]
+        team = self.escape_engine._team_for_player(state, connection.player_id)
+        lobby = self.lobbies.states.get(game.game_id)
+        player = lobby.players.get(connection.player_id) if lobby else None
+        await self._broadcast_team_event(
+            game.game_id,
+            team.team_id,
+            {
+                "type": "game.word_found",
+                "puzzle_id": puzzle_id,
+                "word": result["word"],
+                "cells": result["cells"],
+                "player_id": connection.player_id,
+                "name": (player.name if player and player.name else "Player"),
+                "elapsed_sec": int(result["elapsed_sec"]),
+                "leftover_phase": result["leftover_phase"],
+            },
+        )
+        if result["solved"]:
+            await self._broadcast_team_event(
+                game.game_id,
+                team.team_id,
+                {
+                    "type": "game.answer_result",
+                    "puzzle_id": puzzle_id,
+                    "player_id": connection.player_id,
+                    "correct": True,
+                    "cooldown_sec": 0,
+                },
+            )
+            if state.ended_at is not None:
+                self.games.end_game(game.game_id)
+            await self._send_game_snapshots(game)
+
     async def _host_action(
         self,
         connection: PlayerConnection,
@@ -391,6 +491,17 @@ class WebSocketHub:
             await websocket.send_json({"type": "error", "error": "host_only"})
             return
         try:
+            if action == "host.cancel":
+                lobby = self.lobbies.states.get(game.game_id)
+                if (
+                    game.game_id in self.escape_engine.games
+                    or lobby is None
+                    or lobby.phase != "lobby"
+                ):
+                    # Running games end through host.end_early instead.
+                    raise EscapeEngineError("game_already_started")
+                await self._cancel_game(game)
+                return
             if action in {"host.pause", "host.resume"}:
                 await self._broadcast_game_event(
                     game,
@@ -486,6 +597,33 @@ class WebSocketHub:
             )
         except EscapeEngineError as exc:
             await websocket.send_json({"type": "error", "error": exc.code})
+
+    async def _cancel_game(self, game: Game) -> None:
+        """Delete a game that never started and send everyone in it home.
+
+        Connections stay open but are detached from the game, so each player
+        can create or join another game straight away.
+        """
+        async with self._lock:
+            members = [
+                connection
+                for connection in self.connections.values()
+                if connection.game_id == game.game_id
+            ]
+            for connection in members:
+                key = (game.game_id, connection.player_id)
+                if self.connections.get(key) is connection:
+                    self.connections.pop(key)
+                connection.game_id = None
+                connection.is_host = False
+                self.connections[(None, connection.player_id)] = connection
+            self.games.remove(game.game_id)
+            self.lobbies.remove_game(game.game_id)
+        for connection in members:
+            try:
+                await connection.websocket.send_json({"type": "game.cancelled"})
+            except (RuntimeError, WebSocketDisconnect):
+                continue
 
     async def tick(self) -> None:
         self.escape_engine.tick()

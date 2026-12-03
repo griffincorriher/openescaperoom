@@ -51,16 +51,16 @@ def test_home_serves_static_page_with_security_headers():
     assert 'id="hotspot-validation" class="hotspot-validation"' in response.text
     assert 'id="room-publish-tools" hidden' in response.text
     assert 'id="publish-room-button"' in response.text
-    assert "static/client.js?v=43" in response.text
-    assert "static/style.css?v=35" in response.text
+    assert "static/client.js?v=48" in response.text
+    assert "static/style.css?v=39" in response.text
     assert 'id="app-toast"' in response.text
     assert 'id="lobby-notice"' not in response.text
     assert "Game created. Choose your name to get started." not in client_script_response.text
     assert 'showToast("Save your player name before creating a team.", "warning")' in client_script_response.text
     assert 'showToast("Join code copied to clipboard.", "success")' in client_script_response.text
     assert "openHostControlsButton.hidden = !canControl;" in client_script_response.text
-    assert 'matching: () => import("./puzzles/matching.js?v=43")' in client_script_response.text
-    assert 'pick_all: () => import("./puzzles/pick_all.js?v=43")' in client_script_response.text
+    assert 'matching: () => import("./puzzles/matching.js?v=48")' in client_script_response.text
+    assert 'pick_all: () => import("./puzzles/pick_all.js?v=48")' in client_script_response.text
     assert 'browseRoomFileButton.addEventListener("click"' in client_script_response.text
     assert 'roomUploadDropzone.addEventListener("drop"' in client_script_response.text
     assert 'roomUploadDropzone.classList.add("is-dragging")' in client_script_response.text
@@ -101,8 +101,22 @@ def test_home_serves_static_page_with_security_headers():
     assert response.text.count('class="join-code-digit" data-join-code-digit') == 5
     assert 'id="join-code" name="join-code" type="hidden"' in response.text
     assert "function setJoinCode(value)" in client_script_response.text
-    assert "function placePuzzlePanel(puzzleId)" in client_script_response.text
-    assert "card.append(puzzlePanel);" in client_script_response.text
+    # The puzzle panel is never moved inside the list any more.
+    assert "placePuzzlePanel" not in client_script_response.text
+    assert "card.append(puzzlePanel);" not in client_script_response.text
+    assert 'from "./puzzle-nav.js?v=48"' in client_script_response.text
+    assert 'id="puzzle-map" class="puzzle-nav" aria-label="Puzzles"' in response.text
+    assert 'class="game-topbar"' in response.text
+    assert response.text.index('class="game-topbar"') < response.text.index('id="puzzle-map"')
+    assert 'data-game-view' not in response.text
+    assert '<dialog id="activity-dialog"' in response.text
+    assert 'id="open-activity"' in response.text
+    # Snapshot re-renders must not be read out: no live region around the list.
+    game_view = response.text[
+        response.text.index('id="game-view"'):response.text.index('id="host-controls-modal"')
+    ]
+    assert 'id="game-view" class="game-shell mt-8" hidden' in game_view
+    assert '<section id="puzzle-panel" aria-labelledby="puzzle-title" hidden>' in game_view
     assert "const xAxisBuffer = Math.max(0.03, maxElapsedMinutes * 0.015);" in client_script_response.text
     assert "const xAxisMax = Math.ceil((maxElapsedMinutes + xAxisBuffer) * 10) / 10;" in client_script_response.text
     assert "min: -xAxisBuffer,\n          max: xAxisMax," in client_script_response.text
@@ -116,8 +130,9 @@ def test_home_serves_static_page_with_security_headers():
           },""" in client_script_response.text
     assert "autoSkip: false,\n            stepSize: 1," in client_script_response.text
     assert "callback: (value) => String(value)" in client_script_response.text
-    assert ".game-sidebar .game-header .code-pill {\n  width: 100%;" in style_response.text
-    assert ".game-sidebar .game-header .timer-card {\n  width: 100%;" in style_response.text
+    assert ".puzzle-entry" not in style_response.text
+    assert "#puzzle-map .puzzle-row {\n  display: block;" in style_response.text
+    assert "box-shadow: inset 3px 0 0 var(--pz-accent);" in style_response.text
     assert ".player-row {\n  margin: 0;\n  padding-block: 0.55rem;\n  border: 0;" in style_response.text
     assert "game-sidebar {\n    order: 1;" in style_response.text
     assert "html[data-theme=\"dark\"] .button-quiet {\n  border-color: #465744;\n  background: #202821;\n  color: #c2d0b6;" in style_response.text
@@ -154,7 +169,7 @@ def test_room_catalog_returns_loaded_bundled_rooms():
         response = client.get("/api/rooms")
 
     assert response.status_code == 200
-    assert [room["id"] for room in response.json()["rooms"]] == ["first-light"]
+    assert sorted(room["id"] for room in response.json()["rooms"]) == ["first-light", "star-chart"]
 
 
 def test_websocket_origin_and_player_id_reconnect():
@@ -193,7 +208,7 @@ def test_game_creation_key_gate_join_and_host_reconnect():
             host.send_json({"type": "game.create", "admin_key": "incorrect"})
             assert host.receive_json() == {"type": "error", "error": "invalid_admin_key"}
 
-            host.send_json({"type": "game.create", "admin_key": "test-admin-key"})
+            host.send_json({"type": "game.create", "admin_key": "test-admin-key", "room_id": "first-light"})
             created = host.receive_json()
             assert created["type"] == "game.created"
             assert host.receive_json()["type"] == "lobby.snapshot"
@@ -259,7 +274,7 @@ def test_public_creation_and_join_attempt_rate_limit():
             "/ws?player_id=public-host-player-123",
             headers={"origin": "http://testserver"},
         ) as websocket:
-            websocket.send_json({"type": "game.create"})
+            websocket.send_json({"type": "game.create", "room_id": "first-light"})
             created = websocket.receive_json()
             assert created["type"] == "game.created"
 
@@ -289,7 +304,7 @@ def test_lobby_actions_broadcast_state_and_enforce_host_controls():
             "/ws?player_id=lobby-host-player-123",
             headers={"origin": "http://testserver"},
         ) as host:
-            host.send_json({"type": "game.create", "admin_key": "test-admin-key"})
+            host.send_json({"type": "game.create", "admin_key": "test-admin-key", "room_id": "first-light"})
             created = host.receive_json()
             assert created["type"] == "game.created"
             assert host.receive_json()["type"] == "lobby.snapshot"
@@ -363,7 +378,7 @@ def test_websocket_room_selection_and_escape_gameplay():
             host.send_json({"type": "rooms.list"})
             rooms = host.receive_json()
             assert rooms["type"] == "rooms.list"
-            assert [room["id"] for room in rooms["rooms"]] == ["first-light"]
+            assert sorted(room["id"] for room in rooms["rooms"]) == ["first-light", "star-chart"]
 
             host.send_json(
                 {
@@ -393,6 +408,9 @@ def test_websocket_room_selection_and_escape_gameplay():
             assert opened["type"] == "game.puzzle"
             assert "answer" not in opened["puzzle"]
             assert "solve_text" not in opened["puzzle"]
+            presence = host.receive_json()
+            assert presence["type"] == "game.presence"
+            assert list(presence["viewers"]) == ["compass"]
             host.send_json(
                 {
                     "type": "puzzle.submit",
@@ -420,7 +438,7 @@ def test_playing_game_allows_late_joiner_to_choose_full_team():
             "/ws?player_id=late-host-player-123",
             headers={"origin": "http://testserver"},
         ) as host:
-            host.send_json({"type": "game.create", "admin_key": "test-admin-key"})
+            host.send_json({"type": "game.create", "admin_key": "test-admin-key", "room_id": "first-light"})
             created = host.receive_json()
             host.receive_json()
             host.send_json({"type": "lobby.set_name", "name": "Host"})
@@ -478,7 +496,7 @@ def test_private_playtest_enforces_key_gate_and_supports_host_controls():
             headers={"origin": "http://testserver"},
         ) as host:
             host.send_json(
-                {"type": "game.playtest", "admin_key": "test-admin-key"}
+                {"type": "game.playtest", "admin_key": "test-admin-key", "room_id": "first-light"}
             )
             created = host.receive_json()
             assert created["type"] == "game.created"
@@ -519,7 +537,7 @@ def test_private_playtest_enforces_key_gate_and_supports_host_controls():
 
             host.send_json({"type": "game.leave"})
             assert host.receive_json() == {"type": "game.left"}
-            host.send_json({"type": "game.create", "admin_key": "test-admin-key"})
+            host.send_json({"type": "game.create", "admin_key": "test-admin-key", "room_id": "first-light"})
             next_game = host.receive_json()
             assert next_game["type"] == "game.created"
             assert next_game["game_id"] != created["game_id"]
@@ -533,7 +551,7 @@ def test_host_kick_prevents_same_player_id_from_rejoining():
             "/ws?player_id=kick-host-player-123",
             headers={"origin": "http://testserver"},
         ) as host:
-            host.send_json({"type": "game.create", "admin_key": "test-admin-key"})
+            host.send_json({"type": "game.create", "admin_key": "test-admin-key", "room_id": "first-light"})
             created = host.receive_json()
             host.receive_json()
             with client.websocket_connect(
@@ -571,7 +589,7 @@ def test_host_messages_are_scoped_and_skip_has_no_player_credit():
             "/ws?player_id=control-host-player-123",
             headers={"origin": "http://testserver"},
         ) as host:
-            host.send_json({"type": "game.create", "admin_key": "test-admin-key"})
+            host.send_json({"type": "game.create", "admin_key": "test-admin-key", "room_id": "first-light"})
             created = host.receive_json()
             host.receive_json()
             host.send_json({"type": "lobby.set_name", "name": "Host"})
@@ -651,3 +669,161 @@ def test_host_messages_are_scoped_and_skip_has_no_player_credit():
                 }
                 assert host.receive_json() == expected_message
                 assert guest.receive_json() == expected_message
+
+
+def _receive_until(websocket, message_type):
+    """Receive messages until one of ``message_type`` arrives; return all."""
+    seen = []
+    while True:
+        message = websocket.receive_json()
+        seen.append(message)
+        if message.get("type") == message_type:
+            return seen
+
+
+def _drain(websocket):
+    """Return everything queued before a fresh pong."""
+    websocket.send_json({"type": "ping"})
+    return _receive_until(websocket, "pong")[:-1]
+
+
+def test_presence_is_team_scoped_and_close_is_validated():
+    # Three sockets share the test client's IP, so lift the per-IP message cap.
+    app = create_app(replace(make_config(), limits=LimitsConfig(500, 10, 20)))
+    origin = {"origin": "http://testserver"}
+    with TestClient(app) as client:
+        with client.websocket_connect(
+            "/ws?player_id=presence-host-player-1", headers=origin
+        ) as host:
+            host.send_json({"type": "game.create", "admin_key": "test-admin-key", "room_id": "first-light"})
+            created = host.receive_json()
+            host.send_json({"type": "lobby.set_name", "name": "Host"})
+            host.send_json({"type": "lobby.create_team", "name": "Owls"})
+            lobby = _receive_until(host, "lobby.snapshot")
+            while not lobby[-1]["teams"]:
+                lobby = _receive_until(host, "lobby.snapshot")
+            owls = lobby[-1]["teams"][0]["team_id"]
+
+            with client.websocket_connect(
+                "/ws?player_id=presence-mate-player-1", headers=origin
+            ) as mate, client.websocket_connect(
+                "/ws?player_id=presence-rival-player-1", headers=origin
+            ) as rival:
+                mate.send_json({"type": "game.join", "code": created["code"]})
+                mate.send_json({"type": "lobby.set_name", "name": "Maya"})
+                mate.send_json({"type": "lobby.join_team", "team_id": owls})
+                rival.send_json({"type": "game.join", "code": created["code"]})
+                rival.send_json({"type": "lobby.set_name", "name": "Rex"})
+                rival.send_json({"type": "lobby.create_team", "name": "Foxes"})
+                _drain(mate)
+                _drain(rival)
+                _drain(host)
+
+                host.send_json({"type": "lobby.start"})
+                for websocket in (host, mate, rival):
+                    _receive_until(websocket, "game.snapshot")
+                for websocket in (host, mate, rival):
+                    _drain(websocket)
+
+                mate.send_json({"type": "puzzle.open", "puzzle_id": "compass"})
+                assert _receive_until(mate, "game.puzzle")[-1]["puzzle"]["id"] == (
+                    "compass"
+                )
+                presence = _receive_until(host, "game.presence")[-1]
+                assert presence["viewers"] == {
+                    "compass": [
+                        {"player_id": "presence-mate-player-1", "name": "Maya"}
+                    ]
+                }
+                rival_messages = _drain(rival)
+                assert not any(
+                    message.get("type") in {"game.presence", "game.activity"}
+                    for message in rival_messages
+                )
+                assert "presence-mate-player-1" not in str(rival_messages)
+
+                # Unknown puzzle: generic error, no details.
+                mate.send_json({"type": "puzzle.close", "puzzle_id": "nope"})
+                assert _receive_until(mate, "error")[-1] == {
+                    "type": "error",
+                    "error": "puzzle_not_found",
+                }
+                mate.send_json({"type": "puzzle.close", "puzzle_id": 7})
+                assert _receive_until(mate, "error")[-1]["error"] == "puzzle_not_found"
+                # A real puzzle the player is not viewing: silently ignored.
+                mate.send_json({"type": "puzzle.close", "puzzle_id": "spectrum"})
+                assert not any(
+                    message.get("type") == "game.presence"
+                    for message in _drain(host)
+                )
+
+                mate.send_json({"type": "puzzle.close", "puzzle_id": "compass"})
+                assert _receive_until(host, "game.presence")[-1]["viewers"] == {}
+
+                mate.send_json({"type": "puzzle.open", "puzzle_id": "spectrum"})
+                presence = _receive_until(host, "game.presence")[-1]
+                assert list(presence["viewers"]) == ["spectrum"]
+                snapshot_host = None
+                rival.send_json(
+                    {"type": "puzzle.submit", "puzzle_id": "compass", "answer": "east"}
+                )
+                rival_snapshot = _receive_until(rival, "game.snapshot")[-1]
+                assert all("viewers" not in p for p in rival_snapshot["puzzles"])
+                snapshot_host = _receive_until(host, "game.snapshot")[-1]
+                spectrum = next(
+                    p for p in snapshot_host["puzzles"] if p["id"] == "spectrum"
+                )
+                assert spectrum["viewers"][0]["name"] == "Maya"
+                assert all("gives" not in p for p in snapshot_host["puzzles"])
+                _drain(rival)
+
+            # The mate disconnected while viewing: the host sees them leave.
+            messages = _receive_until(host, "game.presence")
+            assert messages[-1]["viewers"] == {}
+
+
+def test_host_can_cancel_a_game_in_the_lobby():
+    app = create_app(replace(make_config(), limits=LimitsConfig(500, 10, 20)))
+    origin = {"origin": "http://testserver"}
+    with TestClient(app) as client:
+        with client.websocket_connect(
+            "/ws?player_id=cancel-host-player-1", headers=origin
+        ) as host, client.websocket_connect(
+            "/ws?player_id=cancel-guest-player-1", headers=origin
+        ) as guest:
+            host.send_json(
+                {"type": "game.create", "admin_key": "test-admin-key", "room_id": "first-light"}
+            )
+            created = _receive_until(host, "game.created")[-1]
+            guest.send_json({"type": "game.join", "code": created["code"]})
+            _receive_until(guest, "game.joined")
+            _drain(host)
+            _drain(guest)
+
+            # Only the host may cancel.
+            guest.send_json({"type": "host.cancel"})
+            assert _receive_until(guest, "error")[-1]["error"] == "host_only"
+
+            host.send_json({"type": "host.cancel"})
+            assert _receive_until(host, "game.cancelled")[-1] == {"type": "game.cancelled"}
+            assert _receive_until(guest, "game.cancelled")[-1] == {"type": "game.cancelled"}
+            assert created["game_id"] not in app.state.games.games_by_id
+            assert created["game_id"] not in app.state.lobbies.states
+
+            # The code is dead, and both players are free to start again.
+            guest.send_json({"type": "game.join", "code": created["code"]})
+            assert _receive_until(guest, "error")[-1]["error"] == "game_not_found"
+            host.send_json(
+                {"type": "game.create", "admin_key": "test-admin-key", "room_id": "first-light"}
+            )
+            second = _receive_until(host, "game.created")[-1]
+            assert second["game_id"] != created["game_id"]
+
+            # A started game can't be cancelled; it ends with End game early.
+            host.send_json({"type": "lobby.set_name", "name": "Host"})
+            host.send_json({"type": "lobby.create_team", "name": "Owls"})
+            host.send_json({"type": "lobby.start"})
+            _receive_until(host, "game.snapshot")
+            host.send_json({"type": "host.cancel"})
+            assert _receive_until(host, "error")[-1]["error"] == "game_already_started"
+            assert second["game_id"] in app.state.games.games_by_id

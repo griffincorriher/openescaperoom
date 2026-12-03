@@ -13,6 +13,8 @@ import yaml
 from PIL import Image, UnidentifiedImageError
 from yaml.tokens import AliasToken, AnchorToken
 
+from app.escape.word_search import WordSearchError, trial_grid
+
 MAX_ROOM_YAML_BYTES = 256 * 1024
 MAX_PUZZLES = 100
 HOTSPOT_MIN_TAP_PERCENT = 2
@@ -36,7 +38,13 @@ PUZZLE_TYPES = {
     "pick_all",
     "meta",
     "image_hotspot",
+    "word_search",
 }
+WORD_SEARCH_MIN_SIZE = 5
+WORD_SEARCH_MAX_SIZE = 15
+WORD_SEARCH_MAX_FILL = 0.6
+MAX_WORD_SEARCH_PUZZLES = 5
+WORD_PATTERN = re.compile(r"^[A-Za-z]+$")
 ROOT_FIELDS = {"meta", "settings", "story", "puzzles"}
 META_FIELDS = {
     "id",
@@ -78,6 +86,7 @@ PUZZLE_TYPE_FIELDS = {
     "pick_all": {"options", "answer"},
     "meta": {"answer"},
     "image_hotspot": {"regions", "tolerance"},
+    "word_search": {"size", "words", "show_words", "directions", "leftover_answer"},
 }
 
 
@@ -463,6 +472,8 @@ def validate_room(
     if len(puzzles) > MAX_PUZZLES:
         errors.append(f"A room may contain no more than {MAX_PUZZLES} puzzles.")
     by_id: dict[str, dict[str, Any]] = {}
+    word_searches: dict[str, dict[str, Any]] = {}
+    word_search_count = 0
     for index, puzzle in enumerate(puzzles):
         label = f"puzzles[{index}]"
         if not isinstance(puzzle, dict):
@@ -647,6 +658,11 @@ def validate_room(
                     errors.append(
                         f"{label}.answer entries must match options."
                     )
+        elif puzzle_type == "word_search":
+            word_search_count += 1
+            settings_for_grid = _validate_word_search(puzzle, label, errors)
+            if settings_for_grid is not None:
+                word_searches[puzzle_id] = settings_for_grid
         elif puzzle_type == "image_hotspot":
             tolerance = puzzle.get("tolerance", 0)
             if (
@@ -691,6 +707,8 @@ def validate_room(
                 if puzzle_type == "text"
                 else puzzle.get("answer")
                 if puzzle_type == "pick_all"
+                else [puzzle.get("leftover_answer")]
+                if puzzle_type == "word_search"
                 else [puzzle.get("answer")]
             )
             if isinstance(answer_values, list) and any(
@@ -718,6 +736,29 @@ def validate_room(
                 )
         if "gives" in puzzle and not _is_text(puzzle["gives"], maximum=100):
             errors.append(f"{label}.gives must be 1-100 characters.")
+
+    if word_search_count > MAX_WORD_SEARCH_PUZZLES:
+        errors.append(
+            f"A room may contain no more than {MAX_WORD_SEARCH_PUZZLES} word_search puzzles."
+        )
+    elif not errors:
+        # Trial generation with a fixed seed: a room that can't be laid out
+        # is rejected here instead of failing mid-game. The grid is kept as
+        # the fallback for game start.
+        for puzzle_id, settings_for_grid in word_searches.items():
+            try:
+                settings_for_grid["trial"] = trial_grid(
+                    settings_for_grid["size"],
+                    settings_for_grid["words"],
+                    directions=settings_for_grid["directions"],
+                    leftover=settings_for_grid["leftover"],
+                )
+            except WordSearchError:
+                errors.append(
+                    f"Puzzle '{puzzle_id}': the words could not be placed in the grid. "
+                    "Try a larger size, fewer or shorter words"
+                    + (", or a different leftover_answer length." if settings_for_grid["leftover"] else ".")
+                )
 
     puzzle_ids = set(by_id)
     initial_count = 0
@@ -842,6 +883,94 @@ def validate_room(
         "min_team_size": minimum_team_size,
         "max_team_size": maximum_team_size,
         "puzzle_by_id": by_id,
+        # Normalized word search settings (and the trial grid); server only.
+        "word_searches": word_searches,
+    }
+
+
+def _validate_word_search(
+    puzzle: dict[str, Any], label: str, errors: list[str]
+) -> dict[str, Any] | None:
+    """Check a word_search puzzle's fields. Returns normalized settings, or
+    None when the fields are invalid (errors are appended)."""
+    start = len(errors)
+    size = puzzle.get("size")
+    if type(size) is not int or not WORD_SEARCH_MIN_SIZE <= size <= WORD_SEARCH_MAX_SIZE:
+        errors.append(
+            f"{label}.size must be an integer from {WORD_SEARCH_MIN_SIZE} to {WORD_SEARCH_MAX_SIZE}."
+        )
+        size = None
+    raw_words = puzzle.get("words")
+    words: list[str] = []
+    if not isinstance(raw_words, list) or not 2 <= len(raw_words) <= 30:
+        errors.append(f"{label}.words must be a list of 2-30 words.")
+    else:
+        for index, raw in enumerate(raw_words):
+            if not isinstance(raw, str) or not WORD_PATTERN.fullmatch(raw.strip()):
+                errors.append(
+                    f"{label}.words[{index}] must contain only the letters A-Z "
+                    "(no spaces, digits, accents or punctuation)."
+                )
+                continue
+            word = raw.strip().upper()
+            if size is not None and not 2 <= len(word) <= size:
+                errors.append(
+                    f"{label}.words[{index}] must be 2-{size} letters long to fit the grid."
+                )
+            words.append(word)
+        if len(set(words)) != len(words):
+            errors.append(f"{label}.words must be unique.")
+        for word in words:
+            for other in words:
+                if word != other and (other in word or other[::-1] in word):
+                    errors.append(
+                        f"{label}.words: '{word}' contains '{other}'"
+                        + (" reversed" if other not in word else "")
+                        + "; remove or change one of them."
+                    )
+    show_words = puzzle.get("show_words", True)
+    if type(show_words) is not bool:
+        errors.append(f"{label}.show_words must be true or false.")
+    directions = puzzle.get("directions", "all")
+    if directions not in {"all", "straight"}:
+        errors.append(f"{label}.directions must be 'all' or 'straight'.")
+    leftover_raw = puzzle.get("leftover_answer")
+    leftover: str | None = None
+    if leftover_raw is not None:
+        normalized = (
+            _normalized_text(leftover_raw).upper() if isinstance(leftover_raw, str) else ""
+        )
+        if not normalized or not WORD_PATTERN.fullmatch(normalized):
+            errors.append(
+                f"{label}.leftover_answer must contain letters A-Z (spaces and punctuation are ignored)."
+            )
+        else:
+            leftover = normalized
+    if size is not None and words and len(errors) == start:
+        cells = size * size
+        letters = sum(len(word) for word in words)
+        if leftover is None and letters > cells * WORD_SEARCH_MAX_FILL:
+            errors.append(
+                f"{label}.words use {letters} letters; a {size}x{size} grid allows at most "
+                f"{int(cells * WORD_SEARCH_MAX_FILL)} (60% of the cells)."
+            )
+        if leftover is not None:
+            if len(leftover) > cells - max(len(word) for word in words):
+                errors.append(f"{label}.leftover_answer is too long for a {size}x{size} grid.")
+            elif letters + len(leftover) < cells:
+                errors.append(
+                    f"{label}: the words ({letters} letters) plus leftover_answer "
+                    f"({len(leftover)} letters) must be at least {cells} letters to fill "
+                    f"a {size}x{size} grid. Use a smaller size, more words or a longer answer."
+                )
+    if len(errors) != start:
+        return None
+    return {
+        "size": size,
+        "words": words,
+        "show_words": show_words,
+        "directions": directions,
+        "leftover": leftover,
     }
 
 

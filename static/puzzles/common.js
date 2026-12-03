@@ -42,8 +42,11 @@ export function textAnswer(root, submit, options = {}) {
   form.append(input, button);
   form.addEventListener("submit", (event) => {
     event.preventDefault();
-    submit(input.value);
-    input.value = "";
+    // submit() returns false when the guess wasn't sent (e.g. during the
+    // wrong-answer cooldown); keep the text so it can be sent later.
+    if (submit(input.value) !== false) {
+      input.value = "";
+    }
   });
   root.append(form);
 }
