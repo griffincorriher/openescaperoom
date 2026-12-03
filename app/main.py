@@ -18,12 +18,14 @@ from fastapi.responses import FileResponse, JSONResponse, RedirectResponse, Resp
 from fastapi.staticfiles import StaticFiles
 
 from app.config import AppConfig, load_config
-from app.escape.engine import EscapeEngine
+from app.escape.clef import MAX_DRAWING_BYTES, DrawingError, ask_drawing, prepare_drawing
+from app.escape.engine import EscapeEngine, EscapeEngineError
 from app.escape.sanitize import (
     MAX_UPLOAD_BODY_OVERHEAD,
     UploadValidationError,
     sanitize_room_zip,
 )
+from app.escape.loader import room_needs_ai
 from app.escape.store import RoomStore, RoomStoreError
 from app.games import GameRegistry
 from app.lobby import LobbyManager
@@ -67,6 +69,17 @@ def create_app(config: AppConfig | None = None) -> FastAPI:
             application.add_api_route(
                 "/api/uploads/{room_id}/publish",
                 publish_upload,
+                methods=["POST"],
+                include_in_schema=False,
+            )
+        # Drawing puzzles: the endpoint exists only when ai is on and the
+        # Cloudflare credentials are present (see AiConfig).
+        application.state.drawing_player_limiter = SlidingWindowRateLimiter()
+        application.state.drawing_ip_limiter = SlidingWindowRateLimiter()
+        if application.state.config.ai.active:
+            application.add_api_route(
+                "/api/drawing",
+                check_drawing,
                 methods=["POST"],
                 include_in_schema=False,
             )
@@ -376,6 +389,18 @@ async def _process_room_upload(request: Request) -> dict[str, object]:
         room, assets, host_guide, warnings, hotspots = await asyncio.to_thread(
             sanitize_room_zip, archive_bytes, config.uploads, hotspot_regions
         )
+        if room_needs_ai(room) and not config.ai.active:
+            raise HTTPException(
+                status_code=422,
+                detail={
+                    "errors": [
+                        "This room has drawing puzzles, but drawing checks are "
+                        "turned off on this server."
+                    ],
+                    "warnings": warnings,
+                    "hotspots": [],
+                },
+            )
         token = request.app.state.rooms.add_uploaded(
             room,
             assets,
@@ -427,3 +452,76 @@ async def publish_upload(room_id: str, request: Request) -> dict[str, object]:
 
 
 app = create_app()
+
+
+DRAWING_CHECKS_PER_IP_PER_MIN = 30
+ID_PATTERN_MAX = 64
+
+
+async def check_drawing(request: Request) -> dict[str, object]:
+    """Check a drawing against its puzzle's hidden question with Clef.
+
+    The PNG arrives as the raw request body; game_id, player_id and puzzle_id
+    are query parameters (the player ID is this browser's secret, as for
+    room assets). The image is re-encoded in memory, sent to Cloudflare, and
+    never stored or logged. The verdict goes through the normal answer path,
+    so the team sees the result like any other answer.
+    """
+    config: AppConfig = request.app.state.config
+    request_origin = request.headers.get("origin")
+    if not request_origin or not origin_is_allowed(
+        request_origin, request.headers.get("host"), config.server.allowed_origins
+    ):
+        raise HTTPException(status_code=403, detail="origin_not_allowed")
+    params = {
+        key: request.query_params.get(key, "")
+        for key in ("game_id", "player_id", "puzzle_id")
+    }
+    if not all(0 < len(value) <= ID_PATTERN_MAX for value in params.values()):
+        raise HTTPException(status_code=400, detail="invalid_request")
+    game = request.app.state.games.games_by_id.get(params["game_id"])
+    if game is None or params["player_id"] not in game.players:
+        raise HTTPException(status_code=404, detail="game_not_found")
+
+    remote_address = request.client.host if request.client else None
+    client_ip = get_client_ip(
+        remote_address, request.headers.get("x-forwarded-for"), config.server.trusted_proxies
+    )
+    if not request.app.state.drawing_ip_limiter.allow(
+        client_ip, limit=DRAWING_CHECKS_PER_IP_PER_MIN, window_seconds=60
+    ) or not request.app.state.drawing_player_limiter.allow(
+        f"{game.game_id}\x00{params['player_id']}",
+        limit=config.ai.checks_per_player_per_min,
+        window_seconds=60,
+    ):
+        raise HTTPException(status_code=429, detail="drawing_rate_limited")
+
+    engine: EscapeEngine = request.app.state.escape_engine
+    try:
+        puzzle = engine.begin_drawing_check(game, params["player_id"], params["puzzle_id"])
+    except EscapeEngineError as exc:
+        raise HTTPException(status_code=409, detail=exc.code) from exc
+
+    body = bytearray()
+    async for chunk in request.stream():
+        body.extend(chunk)
+        if len(body) > MAX_DRAWING_BYTES:
+            raise HTTPException(status_code=413, detail="drawing_too_large")
+    try:
+        image_b64 = await asyncio.to_thread(prepare_drawing, bytes(body))
+        probability = await ask_drawing(config.ai, image_b64, puzzle)
+    except DrawingError as exc:
+        status = 502 if exc.code == "check_failed" else 400
+        raise HTTPException(status_code=status, detail=exc.code) from exc
+
+    try:
+        result = engine.finish_drawing_check(
+            game, params["player_id"], params["puzzle_id"], probability
+        )
+    except EscapeEngineError as exc:
+        raise HTTPException(status_code=409, detail=exc.code) from exc
+    await request.app.state.ws_hub.publish_answer_result(
+        game, params["player_id"], params["puzzle_id"], result
+    )
+    return {"correct": result["correct"]}
+

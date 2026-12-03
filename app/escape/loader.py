@@ -39,7 +39,9 @@ PUZZLE_TYPES = {
     "meta",
     "image_hotspot",
     "word_search",
+    "drawing",
 }
+DRAWING_DEFAULT_THRESHOLD = 0.6
 WORD_SEARCH_MIN_SIZE = 5
 WORD_SEARCH_MAX_SIZE = 15
 WORD_SEARCH_MAX_FILL = 0.6
@@ -87,6 +89,7 @@ PUZZLE_TYPE_FIELDS = {
     "meta": {"answer"},
     "image_hotspot": {"regions", "tolerance"},
     "word_search": {"size", "words", "show_words", "directions", "leftover_answer"},
+    "drawing": {"question", "criteria", "threshold"},
 }
 
 
@@ -658,6 +661,31 @@ def validate_room(
                     errors.append(
                         f"{label}.answer entries must match options."
                     )
+        elif puzzle_type == "drawing":
+            if not _is_text(puzzle.get("question"), maximum=300):
+                errors.append(f"{label}.question must be 1-300 characters.")
+            criteria = puzzle.get("criteria")
+            if criteria is not None:
+                # YAML reads unquoted true:/false: keys as booleans; accept both.
+                normalized = (
+                    {str(key).lower(): value for key, value in criteria.items()}
+                    if isinstance(criteria, dict)
+                    else {}
+                )
+                if (
+                    not normalized
+                    or len(normalized) != len(criteria)
+                    or set(normalized) - {"true", "false"}
+                    or not all(_is_text(value, maximum=300) for value in normalized.values())
+                ):
+                    errors.append(
+                        f"{label}.criteria must map true and/or false to 1-300 character descriptions."
+                    )
+                else:
+                    puzzle["criteria"] = normalized
+            threshold = puzzle.get("threshold", DRAWING_DEFAULT_THRESHOLD)
+            if type(threshold) not in {int, float} or not 0.3 <= threshold <= 0.95:
+                errors.append(f"{label}.threshold must be a number from 0.3 to 0.95.")
         elif puzzle_type == "word_search":
             word_search_count += 1
             settings_for_grid = _validate_word_search(puzzle, label, errors)
@@ -972,6 +1000,11 @@ def _validate_word_search(
         "directions": directions,
         "leftover": leftover,
     }
+
+
+def room_needs_ai(room: dict[str, Any]) -> bool:
+    """True when a room has drawing puzzles, which need ai.enabled."""
+    return any(puzzle.get("type") == "drawing" for puzzle in room["puzzles"])
 
 
 def load_room(room_dir: Path) -> dict[str, Any]:

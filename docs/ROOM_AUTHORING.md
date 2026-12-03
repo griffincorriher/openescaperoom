@@ -84,6 +84,7 @@ puzzles:
 | `matching` | Pair each left item with its corresponding right item; right items are shuffled | `left`, `right` (equal-length lists of 2–20 unique strings; entries at matching indexes form the correct pairs), `answer: paired` |
 | `image_hotspot` | Click the right spot on an image; optional tolerance expands each region by the same percentage on every side | `image`, `regions` (list of `{x, y, w, h}` percentage rectangles), optional `tolerance` (number from 0 to 10; defaults to 0) |
 | `word_search` | A shared letter grid. Teammates tap a word's letters (any order); each find is circled for the whole team | `size` (5–15), `words` (2–30 words, letters A–Z only); optional `show_words` (default `true`), `directions` (`all` or `straight`), `leftover_answer` |
+| `drawing` | A drawing canvas; the server checks the picture with Cloudflare's clef-flash model (needs drawing checks turned on) | `question` (hidden yes/no question), optional `criteria` with `true`/`false` descriptions, optional `threshold` (0.3–0.95, default 0.6) |
 | `meta` | The final puzzle, built from earlier `gives` | `answer`; must require every puzzle that has `gives` |
 
 Example matching pairs: `left: [astronomer, baker]` and
@@ -99,6 +100,25 @@ The validator rejects missing or unreadable images, invalid coordinates, and
 regions extending beyond the image. It warns when a region is too small to tap,
 the padded regions cover more than 25% of the image, or the image's shorter
 side is under 400 pixels.
+
+#### Drawing
+
+```yaml
+- id: page-one
+  title: The Morning Page
+  type: drawing
+  prompt: Draw the thing in the sky that rises every morning.
+  question: "Does this sketch show the sun?"      # hidden from players
+  criteria:                                        # optional, hidden
+    true: "A circle meant as the sun, often with rays around it"
+    false: "A blank page, scribbles, writing, or a different object"
+  threshold: 0.6                                   # optional, 0.3-0.95
+```
+
+- Ask one simple, concrete yes/no question about what the sketch shows. Rough finger drawings must be able to pass, so ask for an object (a sun, a key, a fish), not a style or a detail.
+- `criteria.false` is a good place to rule out blank pages, scribbles and writing.
+- The model returns a probability; the drawing passes at or above `threshold`. Lower it if honest drawings fail in playtests; raise it if anything passes.
+- Rooms with drawing puzzles only load on servers with drawing checks turned on.
 
 #### Word search
 
@@ -198,6 +218,7 @@ PUZZLE TYPES (use only these)
 - matching: pair each left item with the right item at the same index; the engine shuffles the right column. Fields: left, right (equal-length lists of 2-20 unique strings), answer: "paired"
 - meta: final puzzle. Fields: answer. Its requires lists every puzzle with a gives field.
 - image_hotspot: image path and manually-authored target regions; the upload editor can help set coordinates when the final image is available.
+- drawing: players draw on a canvas; the server checks it with a hidden yes/no question. Fields: question (one concrete object, e.g. "Does this sketch show a key?"), optional criteria (true/false descriptions), optional threshold (0.3-0.95).
 - word_search: a shared letter grid the engine generates. Fields: size (5-15), words (2-30 words, letters A-Z only, none containing another forwards or backwards, using at most 60% of size×size letters), optional show_words (true/false), directions (all | straight), leftover_answer (optional; the words' letters plus this answer's letters must be at least size×size).
 
 Matching example:

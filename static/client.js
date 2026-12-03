@@ -1,12 +1,12 @@
 import {
   getHotspotEdits,
   renderHotspotEditors,
-} from "./puzzles/hotspot-editor.js?v=49";
+} from "./puzzles/hotspot-editor.js?v=53";
 import {
   enableArrowKeys,
   markSelected,
   renderPuzzleNav,
-} from "./puzzle-nav.js?v=49";
+} from "./puzzle-nav.js?v=53";
 
 const statusElement = document.querySelector("#connection-status");
 const gameStatusElement = document.querySelector("#game-status");
@@ -106,6 +106,10 @@ const confettiLayer = document.querySelector("#confetti-layer");
 const homeHero = document.querySelector("#home-hero");
 const connectionStrip = document.querySelector("#connection-strip");
 const homeGrid = document.querySelector("#home-grid");
+const showCreateButton = document.querySelector("#show-create");
+const showJoinButton = document.querySelector("#show-join");
+const createCard = document.querySelector("#create-card");
+const joinCard = document.querySelector("#join-card");
 const puzzleMapElement = document.querySelector("#puzzle-map");
 const puzzlePanel = document.querySelector("#puzzle-panel");
 const puzzleTitleElement = document.querySelector("#puzzle-title");
@@ -144,6 +148,9 @@ let raceChart;
 let pendingLobbyAction;
 let renderedResultsGameId;
 let appToastTimer;
+// Home page: "none" shows just the two buttons; "create" or "join" opens
+// that card underneath.
+let homeMode = "none";
 // Teammate presence: { puzzle_id: [{player_id, name}] } for this team only.
 let puzzlePresence = {};
 let lastActivityKey;
@@ -152,22 +159,27 @@ const rowEffects = { justSolved: new Set(), highlight: new Set() };
 let rowEffectsTimer;
 const codeCopyResetTimers = new WeakMap();
 const puzzleModules = {
-  text: () => import("./puzzles/text.js?v=49"),
-  multiple_choice: () => import("./puzzles/multiple_choice.js?v=49"),
-  lock: () => import("./puzzles/lock.js?v=49"),
-  split_clue: () => import("./puzzles/split_clue.js?v=49"),
-  cipher: () => import("./puzzles/cipher.js?v=49"),
-  ordering: () => import("./puzzles/ordering.js?v=49"),
-  matching: () => import("./puzzles/matching.js?v=49"),
-  pick_all: () => import("./puzzles/pick_all.js?v=49"),
-  meta: () => import("./puzzles/meta.js?v=49"),
-  image_hotspot: () => import("./puzzles/image_hotspot.js?v=49"),
-  word_search: () => import("./puzzles/word_search.js?v=49"),
+  text: () => import("./puzzles/text.js?v=53"),
+  multiple_choice: () => import("./puzzles/multiple_choice.js?v=53"),
+  lock: () => import("./puzzles/lock.js?v=53"),
+  split_clue: () => import("./puzzles/split_clue.js?v=53"),
+  cipher: () => import("./puzzles/cipher.js?v=53"),
+  ordering: () => import("./puzzles/ordering.js?v=53"),
+  matching: () => import("./puzzles/matching.js?v=53"),
+  pick_all: () => import("./puzzles/pick_all.js?v=53"),
+  meta: () => import("./puzzles/meta.js?v=53"),
+  image_hotspot: () => import("./puzzles/image_hotspot.js?v=53"),
+  word_search: () => import("./puzzles/word_search.js?v=53"),
+  drawing: () => import("./puzzles/drawing.js?v=53"),
 };
 // The open puzzle's module, for live updates (e.g. word search finds).
 let currentModule;
 const pageUrl = new URL(window.location.href);
 let joinOnConnect = pageUrl.searchParams.get("join");
+if (joinOnConnect) {
+  // A shared join link: show the join card (it fills in and joins on connect).
+  homeMode = "join";
+}
 
 if (pageUrl.searchParams.has("admin-key")) {
   pageUrl.searchParams.delete("admin-key");
@@ -437,13 +449,103 @@ function updateLobbyVisibility() {
   );
   homeHero.hidden = active;
   connectionStrip.hidden = !active || !lobbySnapshot?.is_host;
-  homeGrid.hidden = active;
   gameStatusElement.hidden = active;
-  document.querySelector('[aria-labelledby="create-game-heading"]').hidden = active;
-  document.querySelector('[aria-labelledby="join-game-heading"]').hidden = active;
+  applyHomeMode();
   if (active) {
     setFormsDisabled(true);
   }
+}
+
+function applyHomeMode() {
+  const active = Boolean(lobbySnapshot);
+  homeGrid.hidden = active || homeMode === "none";
+  createCard.hidden = active || homeMode !== "create";
+  joinCard.hidden = active || homeMode !== "join";
+  setHomeExpanded();
+}
+
+// Ease-in-out: starts gently, speeds up, then settles. Quick enough not to
+// feel slow (about a quarter of a second).
+const PANEL_EASE = "cubic-bezier(0.5, 0, 0.2, 1)";
+const homeGridInner = homeGrid.firstElementChild;
+
+function setHomeExpanded() {
+  showCreateButton.setAttribute("aria-expanded", String(homeMode === "create"));
+  showJoinButton.setAttribute("aria-expanded", String(homeMode === "join"));
+}
+
+// Clicking a button opens its card; clicking it again closes it; clicking the
+// other one switches. The panel's height animates between the measured
+// before and after sizes, and its content fades and slides a few pixels.
+function setHomeMode(mode) {
+  const previous = homeMode;
+  homeMode = homeMode === mode ? "none" : mode;
+  const animate = !reducedMotionQuery.matches && typeof homeGrid.animate === "function";
+  // Measure before cancelling, so a click mid-animation reverses smoothly
+  // from wherever the panel is right now.
+  const fromHeight = homeGrid.hidden ? 0 : homeGrid.getBoundingClientRect().height;
+  const fromOpacity = homeGrid.hidden ? 0 : Number(getComputedStyle(homeGridInner).opacity);
+  for (const running of [...homeGrid.getAnimations(), ...homeGridInner.getAnimations()]) {
+    running.cancel();
+  }
+
+  if (homeMode === "none") {
+    setHomeExpanded();
+    if (!animate || fromHeight === 0) {
+      homeGrid.classList.remove("is-animating");
+      applyHomeMode();
+      return;
+    }
+    // Keep the current card on screen while the panel closes over it.
+    homeGrid.classList.add("is-animating");
+    homeGridInner.animate(
+      [{ opacity: fromOpacity, transform: "none" }, { opacity: 0, transform: "translateY(-6px)" }],
+      { duration: 170, easing: "cubic-bezier(0.4, 0, 1, 1)", fill: "forwards" },
+    );
+    const closing = homeGrid.animate(
+      [{ height: `${fromHeight}px` }, { height: "0px" }],
+      { duration: 200, easing: PANEL_EASE },
+    );
+    closing.onfinish = () => {
+      homeGrid.classList.remove("is-animating");
+      applyHomeMode();
+      for (const done of homeGridInner.getAnimations()) {
+        done.cancel();
+      }
+    };
+    return;
+  }
+
+  applyHomeMode();
+  const card = homeMode === "create" ? createCard : joinCard;
+  const field = homeMode === "create"
+    ? roomSelect
+    : joinCodeDigits.find((digit) => !digit.value) || joinCodeDigits[0];
+  if (!field.disabled) {
+    field.focus({ preventScroll: true });
+  }
+  const reveal = () => card.scrollIntoView({ block: "nearest", behavior: "smooth" });
+  if (!animate) {
+    reveal();
+    return;
+  }
+  const toHeight = homeGrid.getBoundingClientRect().height;
+  homeGrid.classList.add("is-animating");
+  homeGridInner.animate(
+    [
+      { opacity: previous === "none" ? fromOpacity : 0, transform: "translateY(-8px)" },
+      { opacity: 1, transform: "none" },
+    ],
+    { duration: 260, delay: 30, easing: "cubic-bezier(0.2, 0, 0, 1)", fill: "backwards" },
+  );
+  const opening = homeGrid.animate(
+    [{ height: `${fromHeight}px` }, { height: `${toHeight}px` }],
+    { duration: previous === "none" ? 260 : 220, easing: PANEL_EASE },
+  );
+  opening.onfinish = () => {
+    homeGrid.classList.remove("is-animating");
+    reveal();
+  };
 }
 
 function renderTeamControls(team, currentPlayer, canHostControl) {
@@ -783,6 +885,9 @@ function renderRoomList(rooms, canUpload, canPublish, preferredRoomId = "") {
     roomSelect.value = previousRoomId;
   }
   roomUploadTools.hidden = !canUpload;
+  // Two cards side by side ("Choose a room" or "Add a custom room") only
+  // when this person may upload; otherwise just the room chooser.
+  roomUploadTools.parentElement.classList.toggle("has-upload", canUpload);
   updateRoomPublishTools();
   createForm.querySelector("button").disabled = rooms.length === 0;
   playtestButton.disabled = rooms.length === 0;
@@ -1125,6 +1230,53 @@ puzzleModuleRoot.addEventListener("input", () => {
   puzzleModuleRoot.classList.remove("is-wrong");
 });
 
+const drawingErrors = {
+  blank_drawing: "Draw something first.",
+  drawing_too_large: "That drawing is too large to check.",
+  invalid_drawing: "Couldn't read your drawing. Try again.",
+  drawing_rate_limited: "Slow down a little, then try again.",
+  answer_cooldown: "Too soon. Wait for the countdown.",
+  puzzle_already_solved: "Your team already solved this one.",
+  game_paused: "The game is paused.",
+  check_failed: "Couldn't check your drawing right now. Try again.",
+};
+
+// Send a drawing (PNG) to be checked. The verdict comes back over the
+// WebSocket as a normal answer result; this only reports transport errors.
+async function uploadDrawing(blob) {
+  if (!currentPuzzle || !gameSnapshot) {
+    throw new Error("Open the puzzle again and retry.");
+  }
+  if (cooldownSecondsLeft(currentPuzzle.id) > 0) {
+    showAnswerFeedback(currentPuzzle.id, "Too soon.");
+    return { blocked: true };
+  }
+  const url = new URL("api/drawing", window.location.href);
+  url.searchParams.set("game_id", gameSnapshot.game_id);
+  url.searchParams.set("player_id", getPlayerId());
+  url.searchParams.set("puzzle_id", currentPuzzle.id);
+  let response;
+  try {
+    response = await fetch(url, {
+      method: "POST",
+      headers: { "Content-Type": "image/png" },
+      body: blob,
+    });
+  } catch {
+    throw new Error("Couldn't reach the server. Check your connection.");
+  }
+  let body = {};
+  try {
+    body = await response.json();
+  } catch {
+    // Fall through to the generic message.
+  }
+  if (!response.ok) {
+    throw new Error(drawingErrors[body.detail] || "Couldn't check your drawing. Try again.");
+  }
+  return body;
+}
+
 function submitPuzzleAnswer(answer) {
   if (currentPuzzle && cooldownSecondsLeft(currentPuzzle.id) > 0) {
     // The server would refuse it; say so here instead of an error toast.
@@ -1192,6 +1344,7 @@ async function renderPuzzle(puzzle) {
   module.render(puzzleModuleRoot, puzzle, submitPuzzleAnswer, {
     send,
     playerId: gameSnapshot?.player_id,
+    uploadDrawing,
   });
   setPuzzlePaused(gameSnapshot?.paused === true);
   revealPuzzlePanel();
@@ -1437,7 +1590,13 @@ function activityEntry(event, snapshot, players, puzzleNames) {
   const puzzleName = puzzleNames.get(event.puzzle_id) || "a puzzle";
   const text = makeElement("p", undefined, "activity-text");
   const quoted = (value) => makeElement("span", value, "activity-quote");
-  if (event.type === "wrong") {
+  const puzzleType = snapshot.puzzles.find((puzzle) => puzzle.id === event.puzzle_id)?.type;
+  if (event.type === "wrong" && puzzleType === "drawing") {
+    text.append(`${who} tried a drawing on ${puzzleName}`);
+    const mark = makeElement("span", " ✗", "activity-mark activity-mark--wrong");
+    mark.setAttribute("aria-label", ", not a match");
+    text.append(mark);
+  } else if (event.type === "wrong") {
     text.append(`${who} tried `);
     if (event.guess) {
       text.append(quoted(event.guess), " ");
@@ -1620,6 +1779,7 @@ function resetToHome(statusText) {
   lobbySnapshot = undefined;
   gameSnapshot = undefined;
   currentPuzzle = undefined;
+  homeMode = "none";
   puzzlePresence = {};
   lastActivityKey = undefined;
   activityDot.hidden = true;
@@ -1834,8 +1994,16 @@ function handleMessage(event) {
         showAnswerFeedback(
           message.puzzle_id,
           isMine
-            ? guess ? `Not quite: “${guess}”.` : "Not quite."
-            : guess ? `${name} tried “${guess}”. Not quite.` : `${name}'s guess wasn't right.`,
+            ? guess
+              ? `Not quite: “${guess}”.`
+              : currentPuzzle.type === "drawing"
+                ? "Not a match yet. Try adding detail, or draw it bigger."
+                : "Not quite."
+            : guess
+              ? `${name} tried “${guess}”. Not quite.`
+              : currentPuzzle.type === "drawing"
+                ? `${name}'s drawing wasn't a match.`
+                : `${name}'s guess wasn't right.`,
         );
       }
     }
@@ -2309,6 +2477,10 @@ if (currentGame) {
   setFormsDisabled(true);
   gameStatusElement.textContent = `Reconnecting to game ${currentGame.code}…`;
 }
+
+showCreateButton.addEventListener("click", () => setHomeMode("create"));
+showJoinButton.addEventListener("click", () => setHomeMode("join"));
+applyHomeMode();
 
 connect();
 loadRoomList();

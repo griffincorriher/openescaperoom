@@ -41,7 +41,7 @@ def test_home_serves_static_page_with_security_headers():
     assert "Party Games Server" in response.text
     assert 'id="create-game-form"' in response.text
     assert 'id="create-game-form" method="post"' in response.text
-    assert 'id="room-upload-tools" class="room-upload-tools" hidden' in response.text
+    assert 'id="room-upload-tools" class="surface-card upload-card" hidden' in response.text
     assert 'id="upload-room-form"' in response.text
     assert 'id="room-upload-dropzone" class="room-upload-dropzone"' in response.text
     assert 'id="browse-room-file" class="button button-secondary room-upload-browse-button"' in response.text
@@ -51,16 +51,16 @@ def test_home_serves_static_page_with_security_headers():
     assert 'id="hotspot-validation" class="hotspot-validation"' in response.text
     assert 'id="room-publish-tools" hidden' in response.text
     assert 'id="publish-room-button"' in response.text
-    assert "static/client.js?v=49" in response.text
-    assert "static/style.css?v=39" in response.text
+    assert "static/client.js?v=53" in response.text
+    assert "static/style.css?v=44" in response.text
     assert 'id="app-toast"' in response.text
     assert 'id="lobby-notice"' not in response.text
     assert "Game created. Choose your name to get started." not in client_script_response.text
     assert 'showToast("Save your player name before creating a team.", "warning")' in client_script_response.text
     assert 'showToast("Join code copied to clipboard.", "success")' in client_script_response.text
     assert "openHostControlsButton.hidden = !canControl;" in client_script_response.text
-    assert 'matching: () => import("./puzzles/matching.js?v=49")' in client_script_response.text
-    assert 'pick_all: () => import("./puzzles/pick_all.js?v=49")' in client_script_response.text
+    assert 'matching: () => import("./puzzles/matching.js?v=53")' in client_script_response.text
+    assert 'pick_all: () => import("./puzzles/pick_all.js?v=53")' in client_script_response.text
     assert 'browseRoomFileButton.addEventListener("click"' in client_script_response.text
     assert 'roomUploadDropzone.addEventListener("drop"' in client_script_response.text
     assert 'roomUploadDropzone.classList.add("is-dragging")' in client_script_response.text
@@ -104,7 +104,7 @@ def test_home_serves_static_page_with_security_headers():
     # The puzzle panel is never moved inside the list any more.
     assert "placePuzzlePanel" not in client_script_response.text
     assert "card.append(puzzlePanel);" not in client_script_response.text
-    assert 'from "./puzzle-nav.js?v=49"' in client_script_response.text
+    assert 'from "./puzzle-nav.js?v=53"' in client_script_response.text
     assert 'id="puzzle-map" class="puzzle-nav" aria-label="Puzzles"' in response.text
     assert 'class="game-topbar"' in response.text
     assert response.text.index('class="game-topbar"') < response.text.index('id="puzzle-map"')

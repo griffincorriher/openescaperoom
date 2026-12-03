@@ -1,0 +1,66 @@
+meta:
+  id: sketchbook
+  title: The Sketchbook
+  author: Party Games Server
+  difficulty: easy
+  est_minutes: 10
+  team_size: "1-6"
+  tags:
+    - starter
+    - drawing
+settings:
+  time_limit_min: 15
+  hint_penalty_sec: 60
+  wrong_answer_cooldown_sec: 5
+story:
+  intro: "An artist's sketchbook lies open on the easel. Two pages are blank except for a caption, and the last page is locked behind a riddle. Fill in the missing pictures and the book will tell you what the artist painted last."
+  outro: "The final page opens: a field of tall yellow flowers, all turned towards the light."
+puzzles:
+  - id: page-one
+    title: The Morning Page
+    type: drawing
+    prestory: "The first blank page has a caption in the corner: 'what wakes the garden'."
+    prompt: "Draw the thing in the sky that rises every morning. Keep it simple and fill the page."
+    question: "Does this sketch show the sun?"
+    criteria:
+      true: "A circle or round shape meant as the sun, often with rays or lines around it"
+      false: "A blank page, random scribbles, writing, or a clearly different object"
+    threshold: 0.6
+    requires: []
+    hints:
+      - "It rises every morning and sets every evening."
+      - "Draw the sun: a circle in the middle of the page."
+      - "Add short straight lines around the circle as rays."
+    solve_text: "The page warms up, and a word appears under your sun."
+    gives: sun
+  - id: page-two
+    title: The Garden Page
+    type: drawing
+    prestory: "The second blank page has a caption: 'what the garden grows'."
+    prompt: "Draw something that grows in a garden and blooms in summer."
+    question: "Does this sketch show a flower?"
+    criteria:
+      true: "A flower: petals around a centre, usually on a stem, possibly with leaves"
+      false: "A blank page, random scribbles, writing, a tree, or a clearly different object"
+    threshold: 0.6
+    requires: []
+    hints:
+      - "Bees love it, and it has petals."
+      - "Draw a flower: a small circle with petals around it."
+      - "Give it a long stem and a leaf or two."
+    solve_text: "Ink blossoms across the page, and a word appears under your flower."
+    gives: flower
+  - id: last-page
+    title: The Last Page
+    type: meta
+    prestory: "The last page is locked. The riddle asks you to join what you drew."
+    prompt: "Put the fragment from The Morning Page in front of the one from The Garden Page to name what the artist painted last."
+    answer: "sunflower"
+    requires:
+      - page-one
+      - page-two
+    hints:
+      - "Each drawing gave your team one word."
+      - "The words are sun and flower."
+      - "Enter: sunflower."
+    solve_text: "The sketchbook is complete."

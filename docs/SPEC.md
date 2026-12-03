@@ -69,6 +69,12 @@ limits:
   join_attempts_per_ip_per_min: 20
   word_select_per_sec: 4         # word search selections per player, per puzzle
   word_select_per_min: 60
+
+ai:
+  enabled: false                 # drawing puzzles, checked by Cloudflare Workers AI
+  model: clef-flash              # clef-flash | clef
+  checks_per_player_per_min: 6
+# Credentials only from env: CF_ACCOUNT_ID, CF_API_TOKEN (never in config.yaml).
 ```
 
 **Example setups:**
@@ -134,6 +140,8 @@ The server owns all game state; browsers only send actions and draw the snapshot
 2. The server checks it (right game, right role, rate limit), updates the game state, and checks answers.
 3. The server pushes a fresh snapshot to everyone affected in that game: the lobby, one team, or the host.
 4. Each browser redraws from the snapshot.
+
+**Drawing checks** (only when `ai.enabled` and both credentials are set; otherwise the route doesn't exist): `POST api/drawing?game_id=&player_id=&puzzle_id=` with a PNG body (2 MB max). The server checks origin, game, player, rate limits (per IP and `ai.checks_per_player_per_min` per player), puzzle state and cooldown before any model call; rejects blank canvases; re-encodes the image in memory; asks the puzzle's hidden `question` (and `criteria`) with the configured Clef model; and records the verdict through the normal answer path (`game.answer_result`, cooldown, solve). Images are never stored or logged. This is the one place game content leaves the server, so it is off by default.
 
 **Gameplay messages.** Player actions: `puzzle.open`, `puzzle.close`, `puzzle.submit`, `puzzle.hint` (each with `puzzle_id`), and `puzzle.word_select` (`puzzle_id`, `cells: [[row, col], …]` in any order) for word searches. A selection is checked by the letters it covers, never stored placements; a failure answers only the sender with `game.word_result` `{ok: false}` (reason `already_found` or `rate_limited` only), and a new find goes to the team as `game.word_found` `{puzzle_id, word, cells, player_id, name, elapsed_sec, leftover_phase}`. Selections are limited per player per puzzle (`limits.word_select_per_sec`, `limits.word_select_per_min`). Word search grids are generated at game start, shared by every team in the game, and never leave memory; unfound words' placements are never sent, and hidden words (`show_words: false`) are never sent until found. `puzzle.close` with an unknown `puzzle_id` gets a generic `puzzle_not_found` error; closing a real puzzle the player isn't on changes nothing. Server messages to a team: `game.snapshot` (puzzle entries carry `id`, `title`, `type`, `state`, `hints_used`, `solve_text`; `gives` only once that puzzle is solved or skipped; the meta entry adds `fragments_total` and `fragments_found`, counts only; open entries add `viewers: [{player_id, name}]` for the recipient's own team), `game.presence` (`viewers` keyed by puzzle id, sent to the team when presence changes), `game.activity`, `game.answer_result`, `game.hint`, and `game.clock`. The playtest host's snapshot also carries `answer`.
 

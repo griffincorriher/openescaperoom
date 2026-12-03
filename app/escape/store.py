@@ -8,7 +8,7 @@ import time
 from typing import Any
 
 from app.config import AppConfig, PROJECT_ROOT
-from app.escape.loader import RoomValidationError, load_room
+from app.escape.loader import RoomValidationError, load_room, room_needs_ai
 from app.escape.sanitize import UploadValidationError
 
 logger = logging.getLogger(__name__)
@@ -70,6 +70,13 @@ class RoomStore:
                     "Skipping invalid bundled room '%s': %s",
                     room_dir.name,
                     "; ".join(exc.errors),
+                )
+                continue
+            if room_needs_ai(room) and not self.config.ai.active:
+                logger.warning(
+                    "Skipping bundled room '%s': it has drawing puzzles and "
+                    "drawing checks (ai) are turned off on this server.",
+                    room_dir.name,
                 )
                 continue
             room_id = room["meta"]["id"]
