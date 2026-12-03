@@ -1,9 +1,9 @@
-import { addPrompt, element, textAnswer } from "./common.js?v=48";
+import { addPrompt, element, textAnswer } from "./common.js?v=49";
 import {
   capsuleGeometry,
   colorIndexFor,
   matchWord,
-} from "./word_search_core.js?v=48";
+} from "./word_search_core.js?v=49";
 
 const SVG_NS = "http://www.w3.org/2000/svg";
 const TAP_SLOP_PX = 8;

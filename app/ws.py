@@ -240,16 +240,20 @@ class WebSocketHub:
         if lobby_state is None:
             return
         for connection in tuple(self.connections.values()):
+            if connection.game_id != game.game_id:
+                continue
             player = lobby_state.players.get(connection.player_id)
-            if (
-                connection.game_id == game.game_id
-                and player is not None
-                and player.team_id is not None
-            ):
+            if player is not None and player.team_id is not None:
                 await connection.websocket.send_json(
                     self.escape_engine.snapshot(
                         game, recipient_id=connection.player_id
                     )
+                )
+            elif game.ended_at is not None:
+                # Late joiners who never picked a team get no game snapshot;
+                # tell them the game is over so their screen can go home.
+                await connection.websocket.send_json(
+                    self.lobbies.snapshot(game, recipient_id=connection.player_id)
                 )
 
     async def _broadcast_team_event(

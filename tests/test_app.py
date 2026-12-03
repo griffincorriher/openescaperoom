@@ -51,7 +51,7 @@ def test_home_serves_static_page_with_security_headers():
     assert 'id="hotspot-validation" class="hotspot-validation"' in response.text
     assert 'id="room-publish-tools" hidden' in response.text
     assert 'id="publish-room-button"' in response.text
-    assert "static/client.js?v=48" in response.text
+    assert "static/client.js?v=49" in response.text
     assert "static/style.css?v=39" in response.text
     assert 'id="app-toast"' in response.text
     assert 'id="lobby-notice"' not in response.text
@@ -59,8 +59,8 @@ def test_home_serves_static_page_with_security_headers():
     assert 'showToast("Save your player name before creating a team.", "warning")' in client_script_response.text
     assert 'showToast("Join code copied to clipboard.", "success")' in client_script_response.text
     assert "openHostControlsButton.hidden = !canControl;" in client_script_response.text
-    assert 'matching: () => import("./puzzles/matching.js?v=48")' in client_script_response.text
-    assert 'pick_all: () => import("./puzzles/pick_all.js?v=48")' in client_script_response.text
+    assert 'matching: () => import("./puzzles/matching.js?v=49")' in client_script_response.text
+    assert 'pick_all: () => import("./puzzles/pick_all.js?v=49")' in client_script_response.text
     assert 'browseRoomFileButton.addEventListener("click"' in client_script_response.text
     assert 'roomUploadDropzone.addEventListener("drop"' in client_script_response.text
     assert 'roomUploadDropzone.classList.add("is-dragging")' in client_script_response.text
@@ -104,7 +104,7 @@ def test_home_serves_static_page_with_security_headers():
     # The puzzle panel is never moved inside the list any more.
     assert "placePuzzlePanel" not in client_script_response.text
     assert "card.append(puzzlePanel);" not in client_script_response.text
-    assert 'from "./puzzle-nav.js?v=48"' in client_script_response.text
+    assert 'from "./puzzle-nav.js?v=49"' in client_script_response.text
     assert 'id="puzzle-map" class="puzzle-nav" aria-label="Puzzles"' in response.text
     assert 'class="game-topbar"' in response.text
     assert response.text.index('class="game-topbar"') < response.text.index('id="puzzle-map"')
@@ -827,3 +827,36 @@ def test_host_can_cancel_a_game_in_the_lobby():
             host.send_json({"type": "host.cancel"})
             assert _receive_until(host, "error")[-1]["error"] == "game_already_started"
             assert second["game_id"] in app.state.games.games_by_id
+
+
+def test_late_joiner_without_team_is_told_when_the_game_ends():
+    app = create_app(replace(make_config(), limits=LimitsConfig(500, 10, 20)))
+    origin = {"origin": "http://testserver"}
+    with TestClient(app) as client:
+        with client.websocket_connect(
+            "/ws?player_id=late-end-host-player-1", headers=origin
+        ) as host:
+            host.send_json(
+                {"type": "game.create", "admin_key": "test-admin-key", "room_id": "first-light"}
+            )
+            created = _receive_until(host, "game.created")[-1]
+            host.send_json({"type": "lobby.set_name", "name": "Host"})
+            host.send_json({"type": "lobby.create_team", "name": "Owls"})
+            host.send_json({"type": "lobby.start"})
+            _receive_until(host, "game.snapshot")
+            with client.websocket_connect(
+                "/ws?player_id=late-end-guest-player-1", headers=origin
+            ) as guest:
+                guest.send_json({"type": "game.join", "code": created["code"]})
+                _receive_until(guest, "game.joined")
+                lobby = _receive_until(guest, "lobby.snapshot")[-1]
+                assert lobby["phase"] == "playing" and lobby["game_ended"] is False
+
+                host.send_json({"type": "host.end_early"})
+                ended = _receive_until(guest, "lobby.snapshot")[-1]
+                assert ended["game_ended"] is True
+                me = next(p for p in ended["players"] if p["player_id"] == "late-end-guest-player-1")
+                assert me["team_id"] is None
+                # Leaving an ended game is allowed, so the client can go home.
+                guest.send_json({"type": "game.leave"})
+                assert _receive_until(guest, "game.left")[-1] == {"type": "game.left"}

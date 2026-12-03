@@ -203,6 +203,7 @@ Players form their own teams; the host can fix things up. Every change shows liv
 ### Late joiners
 
 - They pick their own team from a list showing each team's progress ("Team Owls · 4 of 8 solved").
+- If the game ends before a late joiner picks a team, they're sent back to the home page ("That game has ended"). Any player whose game no longer exists on the server (cleaned up, or the server restarted) is also sent home instead of seeing the old screen.
 - They may push a team over its max size (but not the game over `max_players_per_game`).
 - They land on the team's current state and see the prestory of any puzzle that's open.
 - Open `split_clue` puzzles re-deal fragments so the new player gets one and nobody loses theirs.

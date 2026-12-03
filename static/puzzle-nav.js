@@ -2,7 +2,7 @@
 // for tests; renderPuzzleNav() builds the DOM. All room and player text is
 // inserted with textContent.
 
-import { puzzleRowIcon } from "./icons.js?v=48";
+import { puzzleRowIcon } from "./icons.js?v=49";
 
 export const AVATAR_COLORS = 6;
 const MAX_AVATARS = 3;
