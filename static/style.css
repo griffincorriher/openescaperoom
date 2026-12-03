@@ -3545,3 +3545,259 @@ html[data-theme="dark"] #puzzle-module-root {
     animation: none;
   }
 }
+
+/* Home: two big choices in the hero; the chosen card opens below */
+.hero-actions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 0.75rem;
+  margin-top: 1.6rem;
+}
+
+.hero-actions .hero-action {
+  width: auto;
+  min-height: 3.25rem;
+  margin: 0;
+  padding: 0.8rem 1.35rem;
+  border-radius: 0.85rem;
+  font-size: 1rem;
+}
+
+.hero-actions .hero-action svg {
+  width: 1.15rem;
+  height: 1.15rem;
+}
+
+.hero-actions .hero-action[aria-expanded="true"] {
+  box-shadow: 0 0 0 3px rgb(84 132 90 / 35%);
+}
+
+@media (max-width: 30rem) {
+  .hero-actions .hero-action {
+    flex: 1 1 100%;
+  }
+}
+
+/* The hero holds everything: Create or Join expands it in place. */
+.hero-panel {
+  display: block;
+  min-height: 0;
+}
+
+.hero-top {
+  position: relative;
+  display: flex;
+  min-height: 17rem;
+  align-items: center;
+}
+
+/* The outer element animates its height (see setHomeMode in client.js), so
+   all spacing and the divider live on the inner one. */
+.hero-expand {
+  position: relative;
+  z-index: 1;
+}
+
+.hero-expand.is-animating {
+  overflow: hidden;
+}
+
+.hero-expand-inner {
+  position: relative;
+  padding-top: 3.5rem;
+}
+
+.hero-expand-inner::before {
+  content: "";
+  position: absolute;
+  top: 1.75rem;
+  right: 0;
+  left: 0;
+  border-top: 1px solid #e8dcc5;
+}
+
+html[data-theme="dark"] .hero-expand-inner::before {
+  border-top-color: #3a463a;
+}
+
+.hero-key-row {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 0.4rem 1rem;
+  margin-bottom: 1.1rem;
+}
+
+.hero-key-row label {
+  margin: 0;
+}
+
+.hero-key-row input {
+  flex: 1 1 16rem;
+  max-width: 24rem;
+  margin: 0;
+}
+
+.hero-create-cards {
+  display: grid;
+  grid-template-columns: minmax(0, 36rem);
+  gap: 1rem;
+  align-items: start;
+}
+
+.hero-create-cards.has-upload {
+  grid-template-columns: minmax(0, 1fr) auto minmax(0, 1fr);
+}
+
+.hero-or {
+  display: none;
+}
+
+.hero-create-cards.has-upload .hero-or {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  align-self: stretch;
+  gap: 0.5rem;
+  color: #8a7b62;
+}
+
+.hero-or::before,
+.hero-or::after {
+  content: "";
+  flex: 1;
+  width: 1px;
+  background: #e2d5bd;
+}
+
+.hero-or span {
+  display: grid;
+  width: 2.4rem;
+  height: 2.4rem;
+  place-items: center;
+  border: 1px solid #e2d5bd;
+  border-radius: 999px;
+  background: #fffdf8;
+  font-size: 0.78rem;
+  font-weight: 750;
+  letter-spacing: 0.06em;
+  text-transform: uppercase;
+}
+
+html[data-theme="dark"] .hero-or {
+  color: #b9b39f;
+}
+
+html[data-theme="dark"] .hero-or::before,
+html[data-theme="dark"] .hero-or::after,
+html[data-theme="dark"] .hero-or span {
+  border-color: #3a463a;
+  background-color: #3a463a;
+}
+
+html[data-theme="dark"] .hero-or span {
+  background: #1f2720;
+}
+
+.upload-card .room-upload-dropzone {
+  min-height: 11rem;
+}
+
+.upload-card a {
+  color: #39704d;
+  font-weight: 650;
+}
+
+html[data-theme="dark"] .upload-card a {
+  color: #a8cf9b;
+}
+
+.hero-expand .join-card {
+  max-width: 36rem;
+}
+
+@media (max-width: 48rem) {
+  .hero-create-cards.has-upload {
+    grid-template-columns: minmax(0, 1fr);
+  }
+
+  .hero-create-cards.has-upload .hero-or {
+    flex-direction: row;
+  }
+
+  .hero-or::before,
+  .hero-or::after {
+    width: auto;
+    height: 1px;
+  }
+}
+
+/* Drawing puzzle */
+.draw-pad {
+  position: relative;
+  width: min(100%, 28rem);
+  margin: 0.75rem 0;
+}
+
+.draw-canvas {
+  display: block;
+  width: 100%;
+  aspect-ratio: 1;
+  border: 1px solid var(--pz-border);
+  border-radius: 0.9rem;
+  background: #ffffff;
+  color: #1f2a24;
+  cursor: crosshair;
+  touch-action: none;
+}
+
+html[data-theme="dark"] .draw-canvas {
+  border-color: #4a584b;
+  background: #f6f3ea;
+}
+
+.draw-pad.is-empty::after {
+  content: "Draw here";
+  position: absolute;
+  inset: 0;
+  display: grid;
+  place-items: center;
+  color: #a9a593;
+  font-size: 1rem;
+  font-weight: 650;
+  pointer-events: none;
+}
+
+#puzzle-module-root.is-checking .draw-canvas {
+  opacity: 0.75;
+  cursor: progress;
+}
+
+.draw-actions {
+  width: min(100%, 28rem);
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 0.5rem;
+}
+
+.draw-actions button {
+  margin: 0;
+}
+
+.draw-actions .draw-check {
+  margin-left: auto;
+}
+
+.draw-status {
+  min-height: 1.3em;
+  margin: 0.5rem 0 0;
+  color: var(--pz-secondary);
+  font-size: 0.88rem;
+  font-weight: 650;
+}
+
+#puzzle-module-root.is-wrong .draw-canvas {
+  border-color: var(--pz-alert);
+  box-shadow: 0 0 0 3px color-mix(in srgb, var(--pz-alert) 22%, transparent);
+}

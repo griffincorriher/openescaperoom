@@ -34,6 +34,19 @@ Bundled rooms are loaded from `rooms/<room-id>/room.yaml` at startup. Invalid
 rooms are skipped and reported in the server log. The room format and
 validation rules are documented in [docs/ROOM_AUTHORING.md](docs/ROOM_AUTHORING.md).
 
+**The Sketchbook** is a third sample room for the `drawing` type: draw a sun
+and a flower, then name what the artist painted last (`sunflower`). It loads
+only when drawing checks are turned on.
+
+**Drawing checks** are off by default. To turn them on, set `ai.enabled: true`
+in `config.yaml` and provide a Cloudflare Workers AI account through the
+`CF_ACCOUNT_ID` and `CF_API_TOKEN` environment variables (never in
+`config.yaml`). Drawings are re-encoded in memory, sent to Cloudflare for the
+check, and never stored or logged. When checks are off, the drawing endpoint
+doesn't exist, bundled rooms with drawing puzzles are skipped, and uploads of
+such rooms are refused. Each player may check up to
+`ai.checks_per_player_per_min` drawings a minute.
+
 **The Star Chart** is a short second sample room that shows the
 `word_search` type: one grid with a visible word list, one with hidden star
 names and a leftover-letters answer, and a meta puzzle (`star chart`).
@@ -46,7 +59,10 @@ hints, and order the moon phases. The final answer is
 `east green full moon star signal light`. The timer, team progress, and results
 appear in the game view.
 
-Use **Playtest solo** beside **Create game** to start a private, one-player
+The home page offers two buttons, **Create Game Room** and **Join Game Room**;
+each expands the panel in place. Create shows **Choose a room** and, when
+uploads are allowed, **Add a custom room** side by side. Use **Playtest solo**
+beside **Create game** to start a private, one-player
 session with answers shown under each puzzle in the puzzle list; playtests
 have no join code or leaderboard. Before the game starts, the host can
 **Cancel game** from the lobby, which sends everyone home and retires the join
@@ -85,6 +101,7 @@ the browser receives the clues and controls but not the correct answers.
 | `matching` | Pair every left-column item with its corresponding right-column item. The right side is shuffled; all pairs must be correct. | `left` and `right` lists of equal length (2–20 each); corresponding entries at the same index are the correct pair; `answer: "paired"` |
 | `image_hotspot` | Click the correct area of the puzzle image. | `image`, `regions` (one or more `{x, y, w, h}` rectangles as percentages); optional `tolerance` (0–10% hit margin) |
 | `word_search` | A team word search on a shared grid generated each game. Tap a word's letters in any order; the server confirms the find and circles it for every teammate. Optional hidden words and a leftover-letters answer. | `size` (5–15), `words` (2–30, letters A–Z); optional `show_words`, `directions` (`all` or `straight`), `leftover_answer` |
+| `drawing` | Draw a picture on a canvas (finger, pen or mouse). The server asks Cloudflare's clef-flash model a hidden yes/no question about it, such as "Does this sketch show the sun?". Needs drawing checks turned on (below). | `question` (hidden), optional `criteria` (`true`/`false` descriptions), optional `threshold` (0.3–0.95, default 0.6) |
 | `meta` | Solve the final answer using fragments from previously solved puzzles. | `answer`; its `requires` must include every puzzle that has `gives` |
 
 Every puzzle also needs the common fields shown in the [room authoring

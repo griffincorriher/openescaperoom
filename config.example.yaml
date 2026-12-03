@@ -38,3 +38,10 @@ limits:
   join_attempts_per_ip_per_min: 20
   word_select_per_sec: 4         # word search selections per player, per puzzle
   word_select_per_min: 60
+
+ai:
+  enabled: false                 # true = rooms may use drawing puzzles, checked by Cloudflare Workers AI.
+                                 # Needs the CF_ACCOUNT_ID and CF_API_TOKEN environment variables
+                                 # (never put them in this file). Drawings are sent to Cloudflare.
+  model: clef-flash              # clef-flash | clef
+  checks_per_player_per_min: 6

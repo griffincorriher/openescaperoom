@@ -256,6 +256,8 @@ class EscapeEngine:
                             "answer": (
                                 self._word_search_answer(state, room, puzzle_id)
                                 if puzzle["type"] == "word_search"
+                                else f"Drawing of: {puzzle['question']}"
+                                if puzzle["type"] == "drawing"
                                 else list(
                                     zip(puzzle["left"], puzzle["right"], strict=True)
                                 )
@@ -405,6 +407,9 @@ class EscapeEngine:
             raise EscapeEngineError("puzzle_locked")
         if puzzle_id in team.solved:
             raise EscapeEngineError("puzzle_already_solved")
+        if puzzle["type"] == "drawing":
+            # Drawings are checked through the drawing endpoint, never as text.
+            raise EscapeEngineError("invalid_answer")
         if puzzle["type"] == "word_search" and not self._leftover_phase(
             room, team, puzzle_id
         ):
@@ -529,6 +534,65 @@ class EscapeEngine:
                 progress.finished_at is not None for progress in state.teams.values()
             ):
                 self._end(state, current_time, "finished")
+
+    def begin_drawing_check(
+        self,
+        game: Game,
+        player_id: str,
+        puzzle_id: str,
+        *,
+        now: float | None = None,
+        check_cooldown: bool = True,
+    ) -> dict[str, Any]:
+        """Validate a drawing check before calling the model; returns the puzzle."""
+        _, room, team, current_time = self._active_context(game, player_id, now=now)
+        puzzle = room["puzzle_by_id"].get(puzzle_id)
+        if puzzle is None or puzzle["type"] != "drawing":
+            raise EscapeEngineError("puzzle_not_found")
+        if puzzle_id not in self._unlocked_ids(room, team):
+            raise EscapeEngineError("puzzle_locked")
+        if puzzle_id in team.solved:
+            raise EscapeEngineError("puzzle_already_solved")
+        if check_cooldown and current_time < team.cooldowns.get(puzzle_id, 0):
+            raise EscapeEngineError("answer_cooldown")
+        return puzzle
+
+    def finish_drawing_check(
+        self,
+        game: Game,
+        player_id: str,
+        puzzle_id: str,
+        probability: float,
+        *,
+        now: float | None = None,
+    ) -> dict[str, Any]:
+        """Record the model's verdict. Re-validates first: during the call a
+        teammate may have solved it, or the game may have paused or ended. A
+        teammate's wrong guess meanwhile doesn't void this drawing."""
+        puzzle = self.begin_drawing_check(
+            game, player_id, puzzle_id, now=now, check_cooldown=False
+        )
+        state, room, team, current_time = self._active_context(game, player_id, now=now)
+        correct = probability >= puzzle.get("threshold", 0.6)
+        cooldown_seconds = room["settings"]["wrong_answer_cooldown_sec"]
+        if correct:
+            self._mark_solved(state, room, team, puzzle, player_id, current_time)
+        else:
+            team.wrong_attempts[player_id] = team.wrong_attempts.get(player_id, 0) + 1
+            team.cooldowns[puzzle_id] = current_time + cooldown_seconds
+            self._record(
+                state,
+                "wrong",
+                current_time,
+                player_id=player_id,
+                team_id=team.team_id,
+                puzzle_id=puzzle_id,
+                elapsed_sec=round(self._elapsed(state, current_time), 3),
+            )
+        result: dict[str, Any] = {"correct": correct, "cooldown_sec": cooldown_seconds}
+        if not correct:
+            result["guess"] = ""
+        return result
 
     def select_word(
         self,

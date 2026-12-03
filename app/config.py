@@ -4,7 +4,7 @@ import ipaddress
 import logging
 import os
 import secrets
-from dataclasses import dataclass
+from dataclasses import dataclass, field, replace
 from pathlib import Path
 from typing import Any, Mapping
 from urllib.parse import urlsplit
@@ -75,6 +75,31 @@ class LimitsConfig:
     word_select_per_min: int = 60
 
 
+AI_MODELS = ("clef-flash", "clef")
+
+
+@dataclass(frozen=True)
+class AiConfig:
+    """Drawing puzzles, checked by Cloudflare Workers AI (Clef models).
+
+    The account ID and API token come only from the CF_ACCOUNT_ID and
+    CF_API_TOKEN environment variables, never from config.yaml, so they can't
+    end up in a committed file. They're excluded from repr() so they never
+    reach a log line.
+    """
+
+    enabled: bool = False
+    model: str = "clef-flash"
+    checks_per_player_per_min: int = 6
+    account_id: str = field(default="", repr=False)
+    api_token: str = field(default="", repr=False)
+
+    @property
+    def active(self) -> bool:
+        """On in config and the credentials are present."""
+        return self.enabled and bool(self.account_id) and bool(self.api_token)
+
+
 @dataclass(frozen=True)
 class AppConfig:
     server: ServerConfig
@@ -84,6 +109,7 @@ class AppConfig:
     uploads: UploadsConfig
     game: GameConfig
     limits: LimitsConfig
+    ai: AiConfig = field(default_factory=AiConfig)
 
 
 def _read_yaml(path: Path) -> dict[str, Any]:
@@ -185,6 +211,11 @@ def _validate_config(data: dict[str, Any]) -> AppConfig:
         raise ConfigError("'uploads.visibility' must be 'private' or 'public'.")
     if type(uploads["enabled"]) is not bool:
         raise ConfigError("'uploads.enabled' must be a boolean.")
+    ai = data["ai"]
+    if type(ai["enabled"]) is not bool:
+        raise ConfigError("'ai.enabled' must be a boolean.")
+    if ai["model"] not in AI_MODELS:
+        raise ConfigError("'ai.model' must be clef-flash or clef.")
 
     return AppConfig(
         server=ServerConfig(
@@ -248,6 +279,13 @@ def _validate_config(data: dict[str, Any]) -> AppConfig:
                 limits["word_select_per_min"], "limits.word_select_per_min", 1, 600
             ),
         ),
+        ai=AiConfig(
+            enabled=ai["enabled"],
+            model=ai["model"],
+            checks_per_player_per_min=_require_int(
+                ai["checks_per_player_per_min"], "ai.checks_per_player_per_min", 1, 60
+            ),
+        ),
     )
 
 
@@ -279,6 +317,19 @@ def load_config(
         generated_key = None
 
     config = _validate_config(data)
+    config = replace(
+        config,
+        ai=replace(
+            config.ai,
+            account_id=env.get("CF_ACCOUNT_ID", "").strip(),
+            api_token=env.get("CF_API_TOKEN", "").strip(),
+        ),
+    )
+    if config.ai.enabled and not config.ai.active:
+        logger.warning(
+            "ai.enabled is true but CF_ACCOUNT_ID or CF_API_TOKEN is not set; "
+            "drawing puzzles are turned off."
+        )
     if generated_key is not None:
         created_file = False
         try:

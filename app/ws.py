@@ -365,21 +365,9 @@ class WebSocketHub:
                 result = self.escape_engine.submit_answer(
                     game, connection.player_id, puzzle_id, payload.get("answer")
                 )
-                state = self.escape_engine.games[game.game_id]
-                team = self.escape_engine._team_for_player(state, connection.player_id)
-                await self._broadcast_team_event(
-                    game.game_id,
-                    team.team_id,
-                    {
-                        "type": "game.answer_result",
-                        "puzzle_id": puzzle_id,
-                        "player_id": connection.player_id,
-                        **result,
-                    },
+                await self.publish_answer_result(
+                    game, connection.player_id, puzzle_id, result
                 )
-                if state.ended_at is not None:
-                    self.games.end_game(game.game_id)
-                await self._send_game_snapshots(game)
                 return
             if action == "puzzle.hint":
                 result = self.escape_engine.take_hint(
@@ -475,6 +463,27 @@ class WebSocketHub:
             if state.ended_at is not None:
                 self.games.end_game(game.game_id)
             await self._send_game_snapshots(game)
+
+    async def publish_answer_result(
+        self, game: Game, player_id: str, puzzle_id: str, result: dict[str, object]
+    ) -> None:
+        """Tell the team how an answer went (typed, or a checked drawing), then
+        send fresh snapshots; end the game if that answer finished it."""
+        state = self.escape_engine.games[game.game_id]
+        team = self.escape_engine._team_for_player(state, player_id)
+        await self._broadcast_team_event(
+            game.game_id,
+            team.team_id,
+            {
+                "type": "game.answer_result",
+                "puzzle_id": puzzle_id,
+                "player_id": player_id,
+                **result,
+            },
+        )
+        if state.ended_at is not None:
+            self.games.end_game(game.game_id)
+        await self._send_game_snapshots(game)
 
     async def _host_action(
         self,

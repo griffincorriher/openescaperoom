@@ -1,4 +1,4 @@
-import { addPrompt, element, textAnswer } from "./common.js?v=49";
+import { addPrompt, element, textAnswer } from "./common.js?v=53";
 
 export function render(root, puzzle, submit) {
   addPrompt(root, puzzle);
