@@ -83,6 +83,8 @@ class LobbyManager:
             "phase": state.phase,
             "teams_locked": state.teams_locked,
             "is_host": recipient_id == game.host_player_id,
+            # The lobby phase stays "playing" after the end; this says it's over.
+            "game_ended": game.ended_at is not None,
             "player_id": recipient_id,
             "max_players": self.config.games.max_players_per_game,
             "max_teams": self.config.games.max_teams_per_game,

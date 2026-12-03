@@ -1,12 +1,12 @@
 import {
   getHotspotEdits,
   renderHotspotEditors,
-} from "./puzzles/hotspot-editor.js?v=48";
+} from "./puzzles/hotspot-editor.js?v=49";
 import {
   enableArrowKeys,
   markSelected,
   renderPuzzleNav,
-} from "./puzzle-nav.js?v=48";
+} from "./puzzle-nav.js?v=49";
 
 const statusElement = document.querySelector("#connection-status");
 const gameStatusElement = document.querySelector("#game-status");
@@ -152,17 +152,17 @@ const rowEffects = { justSolved: new Set(), highlight: new Set() };
 let rowEffectsTimer;
 const codeCopyResetTimers = new WeakMap();
 const puzzleModules = {
-  text: () => import("./puzzles/text.js?v=48"),
-  multiple_choice: () => import("./puzzles/multiple_choice.js?v=48"),
-  lock: () => import("./puzzles/lock.js?v=48"),
-  split_clue: () => import("./puzzles/split_clue.js?v=48"),
-  cipher: () => import("./puzzles/cipher.js?v=48"),
-  ordering: () => import("./puzzles/ordering.js?v=48"),
-  matching: () => import("./puzzles/matching.js?v=48"),
-  pick_all: () => import("./puzzles/pick_all.js?v=48"),
-  meta: () => import("./puzzles/meta.js?v=48"),
-  image_hotspot: () => import("./puzzles/image_hotspot.js?v=48"),
-  word_search: () => import("./puzzles/word_search.js?v=48"),
+  text: () => import("./puzzles/text.js?v=49"),
+  multiple_choice: () => import("./puzzles/multiple_choice.js?v=49"),
+  lock: () => import("./puzzles/lock.js?v=49"),
+  split_clue: () => import("./puzzles/split_clue.js?v=49"),
+  cipher: () => import("./puzzles/cipher.js?v=49"),
+  ordering: () => import("./puzzles/ordering.js?v=49"),
+  matching: () => import("./puzzles/matching.js?v=49"),
+  pick_all: () => import("./puzzles/pick_all.js?v=49"),
+  meta: () => import("./puzzles/meta.js?v=49"),
+  image_hotspot: () => import("./puzzles/image_hotspot.js?v=49"),
+  word_search: () => import("./puzzles/word_search.js?v=49"),
 };
 // The open puzzle's module, for live updates (e.g. word search finds).
 let currentModule;
@@ -420,9 +420,21 @@ function sendLobbyAction(type, values = {}) {
   send({ type, ...values });
 }
 
+// A player who joined after the start and hasn't picked a team yet. They see
+// the lobby's team list (with each team's progress) instead of a blank page.
+function isLateJoinerWithoutTeam(snapshot) {
+  if (!snapshot || snapshot.phase !== "playing" || snapshot.game_ended) {
+    return false;
+  }
+  const me = snapshot.players.find((player) => player.player_id === snapshot.player_id);
+  return !me?.team_id;
+}
+
 function updateLobbyVisibility() {
   const active = Boolean(lobbySnapshot);
-  lobbyView.hidden = !active || lobbySnapshot.phase !== "lobby";
+  lobbyView.hidden = !active || !(
+    lobbySnapshot.phase === "lobby" || isLateJoinerWithoutTeam(lobbySnapshot)
+  );
   homeHero.hidden = active;
   connectionStrip.hidden = !active || !lobbySnapshot?.is_host;
   homeGrid.hidden = active;
@@ -612,6 +624,15 @@ function restoreFocusedControl(state) {
 }
 
 function renderLobby(snapshot) {
+  const me = snapshot.players.find((player) => player.player_id === snapshot.player_id);
+  if (snapshot.game_ended && !me?.team_id) {
+    // The game ended before this player joined a team: nothing to show.
+    send({ type: "game.leave" });
+    resetToHome("That game has ended. Join another game or start your own.");
+    setJoinCode("");
+    showToast("That game has ended.", "warning");
+    return;
+  }
   const focusedControl = captureFocusedControl();
   const pendingAction = pendingLobbyAction;
   lobbySnapshot = snapshot;
@@ -624,7 +645,9 @@ function renderLobby(snapshot) {
     snapshot.is_playtest ? "" : snapshot.code,
   );
   lobbyPhaseElement.textContent = snapshot.phase === "playing"
-    ? "Game started"
+    ? isLateJoinerWithoutTeam(snapshot)
+      ? "Game in progress: pick a team to jump in"
+      : "Game started"
     : "Waiting for players";
   hostControls.hidden = !snapshot.is_host;
   hostDragHelp.hidden = !snapshot.is_host || snapshot.phase !== "lobby";
@@ -1869,8 +1892,14 @@ function handleMessage(event) {
         message.error,
       )
     ) {
-      localStorage.removeItem(activeGameKey);
-      setFormsDisabled(false);
+      // The game is gone (ended and cleaned up, or the server restarted).
+      // Don't leave the old screen up: every button on it would fail.
+      resetToHome(
+        message.error === "game_not_found"
+          ? "That game has ended or is no longer on the server. Join another game or start your own."
+          : errorMessages[message.error] || "Could not rejoin that game.",
+      );
+      setJoinCode("");
     }
     reconnectPending = false;
   } else if (message.type === "pong") {
